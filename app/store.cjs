@@ -87,6 +87,11 @@ class TaskStore {
         if (!tasks.some(task => task.id === restored.id)) {
           tasks.splice(Math.max(0, Math.min(tasks.length, command.index || 0)), 0, restored);
         }
+      } else if (command.type === 'replaceAll') {
+        if (!Array.isArray(command.tasks) || command.tasks.length > 10000) throw new Error('无效的操作。');
+        const restored = command.tasks.map(validateTask);
+        if (new Set(restored.map(task => task.id)).size !== restored.length) throw new Error('任务数据格式有误。');
+        tasks.splice(0, tasks.length, ...restored);
       } else {
         const index = tasks.findIndex(task => task.id === command.id);
         if (index < 0) throw new Error('这条任务已不存在。');

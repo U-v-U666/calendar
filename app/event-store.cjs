@@ -239,10 +239,20 @@ class EventStore {
       } else if (command.type === 'create') {
         const now = new Date().toISOString();
         events.push({ id: randomUUID(), ...fields(command), createdAt: now, updatedAt: now });
+      } else if (command.type === 'createMany') {
+        if (!Array.isArray(command.events) || !command.events.length || command.events.length > 500) throw new Error('日程数据有误。');
+        const now = new Date().toISOString();
+        for (const input of command.events) events.push({ id: randomUUID(), ...fields(input), createdAt: now, updatedAt: now });
       } else if (command.type === 'restore') {
         const event = validateEvent(command.event);
         if (event.categoryId && !categories.some(item => item.id === event.categoryId)) delete event.categoryId;
         if (!events.some(item => item.id === event.id)) events.splice(Math.max(0, Math.min(events.length, command.index || 0)), 0, event);
+      } else if (command.type === 'replaceAll') {
+        if (!Array.isArray(command.events) || command.events.length > 100000 || !Array.isArray(command.categories)) throw new Error('无效的操作。');
+        const restored = command.events.map(validateEvent);
+        if (new Set(restored.map(event => event.id)).size !== restored.length) throw new Error('日程数据格式有误。');
+        categories = validateCategories(command.categories);
+        events.splice(0, events.length, ...restored);
       } else {
         const index = events.findIndex(event => event.id === command.id);
         if (index < 0) throw new Error('这条日程已不存在。');

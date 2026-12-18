@@ -55,7 +55,13 @@
         </div>
       </section>
       <section class="agenda-panel" aria-labelledby="agenda-title">
-        <h2 id="agenda-title"></h2>
+        <header class="agenda-header">
+          <h2 id="agenda-title"></h2>
+          <div class="agenda-tools" role="group" aria-label="当天日程操作">
+            <button id="copy-day" type="button" class="day-tool-button" aria-label="复制当天日程" title="复制当天日程" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+            <button id="paste-day" type="button" class="day-tool-button" aria-label="粘贴当天日程" title="粘贴板中暂无当天日程" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></button>
+          </div>
+        </header>
         <div id="events-load-error" class="error-banner" role="alert" hidden><span id="events-load-error-message"></span><button id="retry-events">重试</button></div>
         <div id="event-list" class="event-list"></div>
         <p id="events-empty" class="empty-state" hidden>暂无日程</p>
@@ -227,7 +233,7 @@
       <label class="field-label" for="event-notes">备注</label>
       <textarea id="event-notes" class="text-field" maxlength="3000" rows="3"></textarea>
       <p id="event-form-error" class="form-error" role="alert"></p>
-      <div class="dialog-footer"><button id="delete-event" type="button" class="secondary-button danger-button" aria-label="删除日程" title="删除日程" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg></button><button id="cancel-event" type="button" class="secondary-button">取消</button><button id="save-event" type="submit" class="primary-button">添加</button></div>
+      <div class="dialog-footer"><div class="event-dialog-tools"><button id="delete-event" type="button" class="secondary-button danger-button" aria-label="删除日程" title="删除日程" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg></button><button id="copy-event" type="button" class="secondary-button dialog-icon-button" aria-label="复制日程" title="复制日程"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button><button id="paste-event" type="button" class="secondary-button dialog-icon-button" aria-label="粘贴日程" title="粘贴板中暂无日程" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></button></div><button id="cancel-event" type="button" class="secondary-button">取消</button><button id="save-event" type="submit" class="primary-button">添加</button></div>
     </form>
   </dialog>
   <dialog id="category-dialog" aria-labelledby="category-heading">

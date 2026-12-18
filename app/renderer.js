@@ -37,9 +37,158 @@ let currentPage = 'calendar';
 let settingsReturnPage = 'calendar';
 let editingEventId = null;
 let eventActionQueue = Promise.resolve();
+const EVENT_CLIPBOARD_KEY = 'calender-event-clipboard';
+const DAY_CLIPBOARD_KEY = 'calender-day-clipboard';
+let eventClipboard = readEventClipboard();
+let dayClipboard = readDayClipboard();
+let dayActionBusy = false;
+const MAX_UNDO_STEPS = 100;
+const undoStack = [];
+let undoBusy = false;
+
+function pushUndo(entry) {
+  undoStack.push(entry);
+  if (undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
+  return entry;
+}
+
+function removeUndoEntry(entry) {
+  if (!entry) return;
+  const index = undoStack.lastIndexOf(entry);
+  if (index >= 0) undoStack.splice(index, 1);
+}
 
 function localDate(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function normalizeClipboardEvent(saved) {
+  if (!saved || typeof saved !== 'object') return null;
+  const { title, location, notes, allDay, important, startTime, endTime } = saved;
+  if (typeof title !== 'string' || typeof location !== 'string' || typeof notes !== 'string' ||
+      typeof allDay !== 'boolean' || typeof important !== 'boolean' ||
+      typeof startTime !== 'string' || typeof endTime !== 'string') return null;
+  return {
+    title, location, notes, allDay, important, startTime, endTime,
+    categoryId: typeof saved.categoryId === 'string' ? saved.categoryId : '',
+    color: saved.color === null ? null : (typeof saved.color === 'string' && /^#[0-9a-f]{6}$/i.test(saved.color) ? saved.color : null),
+  };
+}
+
+function readEventClipboard() {
+  try { return normalizeClipboardEvent(JSON.parse(localStorage.getItem(EVENT_CLIPBOARD_KEY))); }
+  catch { return null; }
+}
+
+function readDayClipboard() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DAY_CLIPBOARD_KEY));
+    if (!saved || !Array.isArray(saved.events) || !saved.events.length) return null;
+    const events = saved.events.map(normalizeClipboardEvent);
+    return events.every(Boolean) ? events : null;
+  } catch { return null; }
+}
+
+function captureEventFields() {
+  return {
+    title: $('event-title').value,
+    categoryId: $('event-category').value,
+    color: eventColor,
+    location: $('event-location').value,
+    notes: $('event-notes').value,
+    allDay: $('event-all-day').checked,
+    important: $('event-important').checked,
+    startTime: $('event-start').value,
+    endTime: $('event-end').value,
+  };
+}
+
+function syncEventTools() {
+  const busy = $('save-event').disabled;
+  $('copy-event').disabled = busy;
+  $('paste-event').disabled = busy || !eventClipboard;
+  $('paste-event').title = eventClipboard ? '粘贴日程' : '粘贴板中暂无日程';
+}
+
+function copyEventToClipboard() {
+  if ($('copy-event').disabled) return;
+  eventClipboard = captureEventFields();
+  try { localStorage.setItem(EVENT_CLIPBOARD_KEY, JSON.stringify(eventClipboard)); } catch {}
+  syncEventTools();
+  toast('已复制');
+}
+
+function pasteEventFromClipboard() {
+  if ($('paste-event').disabled || !eventClipboard) return;
+  const data = eventClipboard;
+  $('event-title').value = data.title;
+  const category = calendar.categories.some(item => item.id === data.categoryId)
+    ? data.categoryId : dates.categoryId(null, calendar.categories);
+  selectCategory(category, data.color);
+  $('event-location').value = data.location;
+  $('event-notes').value = data.notes;
+  $('event-all-day').checked = data.allDay;
+  $('event-important').checked = data.important;
+  $('event-start').value = data.startTime;
+  $('event-end').value = data.endTime;
+  $('event-start-picker').value = normalizeTime(data.startTime) || '';
+  $('event-end-picker').value = normalizeTime(data.endTime) || '';
+  syncAllDay();
+  toast('已粘贴日程，保存后生效。');
+}
+
+function eventToClipboardFields(event) {
+  return {
+    title: event.title,
+    categoryId: dates.categoryId(event, calendar.categories),
+    color: event.color ?? null,
+    location: event.location || '',
+    notes: event.notes || '',
+    allDay: event.allDay === true,
+    important: event.important === true,
+    startTime: event.startTime || '09:00',
+    endTime: event.endTime || '10:00',
+  };
+}
+
+function syncAgendaTools() {
+  const hasEvents = calendar.ready && calendar.events.some(event => event.date === calendar.date);
+  $('copy-day').disabled = !hasEvents || dayActionBusy;
+  $('copy-day').title = hasEvents ? '复制当天日程' : '当天暂无日程';
+  $('paste-day').disabled = !calendar.ready || dayActionBusy || !dayClipboard;
+  $('paste-day').title = dayClipboard ? `粘贴当天日程（${dayClipboard.length} 项）` : '粘贴板中暂无当天日程';
+}
+
+function copyDayToClipboard() {
+  if ($('copy-day').disabled) return;
+  const events = dates.sortEvents(calendar.events.filter(event => event.date === calendar.date));
+  if (!events.length) return;
+  dayClipboard = events.map(eventToClipboardFields);
+  try { localStorage.setItem(DAY_CLIPBOARD_KEY, JSON.stringify({ version: 1, events: dayClipboard })); } catch {}
+  syncAgendaTools();
+  toast('已复制');
+}
+
+async function pasteDayFromClipboard() {
+  if ($('paste-day').disabled || !dayClipboard) return;
+  const date = calendar.date;
+  const ids = new Set(calendar.categories.map(item => item.id));
+  const items = dayClipboard.map(fields => ({
+    ...fields,
+    categoryId: ids.has(fields.categoryId) ? fields.categoryId : dates.categoryId(null, calendar.categories),
+    date,
+  }));
+  dayActionBusy = true;
+  syncAgendaTools();
+  try {
+    await mutateEvent({ type: 'createMany', events: items });
+    toast(`已粘贴 ${items.length} 条日程`);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    dayActionBusy = false;
+    syncAgendaTools();
+  }
 }
 
 function viewTasks() {
@@ -273,6 +422,7 @@ function renderCalendar() {
   const events = dates.sortEvents(calendar.events.filter(event => event.date === calendar.date));
   $('event-list').replaceChildren(...events.map(renderEvent));
   $('events-empty').hidden = !calendar.ready || events.length > 0;
+  syncAgendaTools();
 }
 
 function renderEvent(event) {
@@ -451,9 +601,12 @@ $('category-form').addEventListener('submit', async event => {
   }
 });
 
-function mutateEvent(command) {
+function mutateEvent(command, recordUndo = !['restore', 'replaceAll'].includes(command.type)) {
   const operation = eventActionQueue.then(async () => {
     if (!calendar.ready) throw new Error('日程尚未加载完成，请稍后重试。');
+    const previous = recordUndo
+      ? { events: structuredClone(calendar.events), categories: structuredClone(calendar.categories) }
+      : null;
     $('save-status').textContent = '正在保存…';
     try {
       const response = await window.calender.mutateEvent(command);
@@ -463,6 +616,7 @@ function mutateEvent(command) {
       if (currentPage === 'settings') renderCategories();
       $('save-status').textContent = '已保存到本机';
       renderCalendar();
+      return previous ? pushUndo({ kind: 'events', ...previous }) : null;
     } catch (error) {
       $('save-status').textContent = '保存失败，请重试';
       throw error;
@@ -536,13 +690,15 @@ function openEventDialog(event = null, defaults = {}) {
   $('event-end-picker').value = $('event-end').value;
   $('event-form-error').textContent = '';
   syncAllDay();
+  syncEventTools();
   $('event-dialog').showModal();
   $('event-title').focus();
 }
 
-function mutate(command) {
+function mutate(command, recordUndo = !['restore', 'replaceAll'].includes(command.type)) {
   const operation = actionQueue.then(async () => {
     if (!state.ready) throw new Error('任务还未加载完成，请稍后重试。');
+    const previous = recordUndo ? structuredClone(state.tasks) : null;
     $('save-status').textContent = '正在保存…';
     try {
       const response = await window.calender.mutate(command);
@@ -550,6 +706,7 @@ function mutate(command) {
       state.tasks = response.tasks;
       $('save-status').textContent = '已保存到本机';
       render();
+      return previous ? pushUndo({ kind: 'tasks', tasks: previous }) : null;
     } catch (error) {
       $('save-status').textContent = '保存失败，请重试';
       throw error;
@@ -557,6 +714,29 @@ function mutate(command) {
   });
   actionQueue = operation.catch(() => {});
   return operation;
+}
+
+async function undoLast() {
+  if (undoBusy) return;
+  undoBusy = true;
+  try {
+    await Promise.all([actionQueue, eventActionQueue]);
+    const entry = undoStack.pop();
+    if (!entry) {
+      toast('没有可撤销的操作');
+      return;
+    }
+    try {
+      if (entry.kind === 'tasks') await mutate({ type: 'replaceAll', tasks: entry.tasks }, false);
+      else await mutateEvent({ type: 'replaceAll', events: entry.events, categories: entry.categories }, false);
+      toast('已撤销');
+    } catch (error) {
+      undoStack.push(entry);
+      toast('撤销失败：' + error.message);
+    }
+  } finally {
+    undoBusy = false;
+  }
 }
 
 function toast(message, undoData = null) {
@@ -681,8 +861,8 @@ $('task-list').addEventListener('click', async event => {
   if (button.dataset.action === 'edit') { openDialog(task); return; }
   button.disabled = true;
   try {
-    await mutate({ type: button.dataset.action, id });
-    if (button.dataset.action === 'delete') toast('已删除', { task, index });
+    const undoEntry = await mutate({ type: button.dataset.action, id });
+    if (button.dataset.action === 'delete') toast('已删除', { task, index, undoEntry });
   } catch (error) { toast(error.message); button.disabled = false; }
 });
 $('undo-delete').addEventListener('click', async () => {
@@ -695,13 +875,15 @@ $('undo-delete').addEventListener('click', async () => {
       if (!response.ok) throw new Error(response.error);
       calendar.events = response.events;
       renderCalendar();
+      removeUndoEntry(data.undoEntry);
       clearTimeout(toastTimer);
       $('toast').hidden = true;
       if (response.kept) toast(`已撤销导入，保留 ${response.kept} 条后续修改。`);
       return;
     }
     if (data.kind === 'event') await mutateEvent({ type: 'restore', event: data.event, index: data.index });
-    else await mutate({ type: 'restore', ...data });
+    else await mutate({ type: 'restore', task: data.task, index: data.index });
+    removeUndoEntry(data.undoEntry);
     clearTimeout(toastTimer);
     $('toast').hidden = true;
   }
@@ -734,6 +916,10 @@ $('calendar-days').addEventListener('keydown', event => {
 });
 $('add-event').addEventListener('click', () => openEventDialog());
 $('cancel-event').addEventListener('click', () => $('event-dialog').close());
+$('copy-event').addEventListener('click', copyEventToClipboard);
+$('paste-event').addEventListener('click', pasteEventFromClipboard);
+$('copy-day').addEventListener('click', copyDayToClipboard);
+$('paste-day').addEventListener('click', pasteDayFromClipboard);
 $('event-all-day').addEventListener('change', syncAllDay);
 for (const id of ['event-start', 'event-end']) {
   const input = $(id);
@@ -768,6 +954,7 @@ $('event-form').addEventListener('submit', async event => {
   event.preventDefault();
   $('save-event').disabled = true;
   $('cancel-event').disabled = true;
+  syncEventTools();
   $('event-form-error').textContent = '';
   const selectedDate = $('event-date').value;
   try {
@@ -795,7 +982,7 @@ $('event-form').addEventListener('submit', async event => {
     $('event-dialog').close();
     selectDate(selectedDate);
   } catch (error) { $('event-form-error').textContent = error.message; }
-  finally { $('save-event').disabled = false; $('cancel-event').disabled = false; }
+  finally { $('save-event').disabled = false; $('cancel-event').disabled = false; syncEventTools(); }
 });
 $('delete-event').addEventListener('click', async () => {
   if (!editingEventId) return;
@@ -805,16 +992,18 @@ $('delete-event').addEventListener('click', async () => {
   $('delete-event').disabled = true;
   $('cancel-event').disabled = true;
   $('save-event').disabled = true;
+  syncEventTools();
   $('event-form-error').textContent = '';
   try {
-    await mutateEvent({ type: 'delete', id: editingEventId });
+    const undoEntry = await mutateEvent({ type: 'delete', id: editingEventId });
     $('event-dialog').close();
-    toast('已删除', { kind: 'event', event: item, index });
+    toast('已删除', { kind: 'event', event: item, index, undoEntry });
   } catch (error) {
     $('event-form-error').textContent = error.message;
     $('delete-event').disabled = false;
     $('cancel-event').disabled = false;
     $('save-event').disabled = false;
+    syncEventTools();
   }
 });
 $('event-dialog').addEventListener('cancel', event => {
@@ -829,6 +1018,11 @@ $('event-list').addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => {
   const dialogOpen = $('task-dialog').open || $('event-dialog').open;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    if (!event.repeat) undoLast();
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
     event.preventDefault();
     if (!dialogOpen) {
@@ -845,10 +1039,13 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('calender:courses-imported', event => {
   const { events, counts, undoToken } = event.detail;
+  const undoEntry = undoToken
+    ? pushUndo({ kind: 'events', events: structuredClone(calendar.events), categories: structuredClone(calendar.categories) })
+    : null;
   calendar.events = events;
   renderCalendar();
   toast(`课表已保存：新增 ${counts.added}，更新 ${counts.updated}，移除 ${counts.removed}。`,
-    undoToken ? { kind: 'nju-import', token: undoToken } : null);
+    undoToken ? { kind: 'nju-import', token: undoToken, undoEntry } : null);
 });
 function updateDate() {
   const nextDate = localDate();
