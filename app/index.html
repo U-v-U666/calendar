@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Calender</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <div class="titlebar">
+    <span class="titlebar-name">Calender</span>
+    <div class="window-controls">
+      <button data-window="minimize" aria-label="最小化" title="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <button data-window="maximize" aria-label="最大化或还原" title="最大化 / 还原"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+      <button data-window="close" aria-label="关闭" title="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </div>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <nav aria-label="任务视图">
+        <button class="nav-item active" data-view="all" aria-current="page">全部任务</button>
+        <button class="nav-item" data-view="today">今天</button>
+        <button class="nav-item" data-view="important">重要</button>
+        <button class="nav-item" data-view="completed">已完成</button>
+      </nav>
+    </aside>
+    <main>
+      <div class="content">
+        <header class="page-heading">
+          <h1 id="view-title">全部任务</h1>
+          <input id="search" class="search" placeholder="搜索" aria-label="搜索任务" maxlength="200">
+        </header>
+        <section class="task-section" aria-label="任务列表">
+          <div class="list-toolbar">
+            <div class="list-tabs" id="list-tabs" aria-label="任务状态">
+              <button class="list-tab selected" data-status="pending">待完成</button>
+              <button class="list-tab" data-status="done">已完成</button>
+            </div>
+            <select id="sort" aria-label="任务排序">
+              <option value="newest">最近添加</option>
+              <option value="due">截止日期</option>
+              <option value="important">重要优先</option>
+            </select>
+          </div>
+          <form id="quick-add" class="quick-add">
+            <input id="quick-title" aria-label="快速添加任务" placeholder="添加任务…" maxlength="200" required autocomplete="off">
+            <button type="submit" class="primary-button">添加</button>
+          </form>
+          <div id="load-error" class="error-banner" role="alert" hidden>
+            <span id="load-error-message"></span><button id="retry-load">重试</button>
+          </div>
+          <div id="task-list" class="task-list"></div>
+          <p id="empty-state" class="empty-state" hidden>暂无任务</p>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="task-dialog" aria-labelledby="dialog-title">
+    <form id="task-form">
+      <h2 id="dialog-title">新建任务</h2>
+      <label class="field-label" for="task-title">任务</label>
+      <input id="task-title" class="text-field" maxlength="200" required autocomplete="off">
+      <label class="field-label" for="task-date">截止日期（可选）</label>
+      <input id="task-date" class="text-field" type="date" min="1900-01-01" max="9999-12-31">
+      <label class="important-field"><input id="task-important" type="checkbox">重要</label>
+      <p id="form-error" class="form-error" role="alert"></p>
+      <div class="dialog-footer">
+        <button type="button" class="secondary-button" id="cancel-dialog">取消</button>
+        <button class="primary-button" id="save-task" type="submit">添加</button>
+      </div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden>
+    <span id="toast-message"></span><button id="undo-delete" hidden>撤销</button>
+  </div>
+  <div id="save-status" class="sr-only" role="status"></div>
+</body>
+</html>
