@@ -223,6 +223,11 @@ async function main() {
     assert.equal(await occupiedSlots.count(), 1);
     assert.equal(await occupiedSlots.first().getAttribute('class'), 'day-slot has-event kind-important');
     assert.equal(await occupiedSlots.first().getAttribute('title'), '14:00–16:00 · 重要：项目讨论');
+    assert.equal(
+      await occupiedSlots.first().evaluate(slot => getComputedStyle(slot, '::after').opacity),
+      '0.5',
+      'Marker opacity follows the event share inside the slot (1 hour of 2 hours).',
+    );
     assert.equal(await selectedDay.locator('.day-slot:not(.has-event)').first().evaluate(element => {
       const content = getComputedStyle(element, '::after').content;
       return content === 'none' || content === 'normal';

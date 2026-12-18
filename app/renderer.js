@@ -222,12 +222,14 @@ function paintCalendarDay(button) {
     if (!slot.events.length) {
       cell.className = 'day-slot';
       cell.style.removeProperty('--stripe');
+      cell.style.removeProperty('--share');
       cell.removeAttribute('title');
       return;
     }
     occupied++;
     cell.className = `day-slot has-event kind-${slot.kind}`;
     paintEvent(cell, slot.event);
+    cell.style.setProperty('--share', String(slot.share));
     const details = slot.events
       .map(event => `${EVENT_KIND_LABELS[dates.eventKind(event)]}：${event.title}`)
       .join(' / ');

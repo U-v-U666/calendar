@@ -375,7 +375,7 @@ dialog h2 { margin: 0 0 26px; font-size: var(--font-heading); font-weight: var(-
 .day-allday { width: 6px; height: 6px; border-radius: 1.5px; background: var(--stripe); flex-shrink: 0; }
 .day-slots { display: grid; grid-template-columns: repeat(4, 7px); column-gap: 9px; row-gap: 7px; margin-top: 15px; margin-left: 1px; flex-shrink: 0; }
 .day-slot { position: relative; width: 7px; height: 7px; }
-.day-slot.has-event::after { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.day-slot.has-event::after { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); opacity: clamp(.25, var(--share, 1), 1); }
 .day-slot.has-event.kind-course::after { width: 7px; height: 7px; border-radius: 50%; background: var(--stripe); }
 .day-slot.has-event.kind-personal::after { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--stripe); background: transparent; }
 .day-slot.has-event.kind-important::after { width: 6px; height: 6px; border-radius: 1px; background: var(--stripe); transform: translate(-50%, -50%) rotate(45deg); }

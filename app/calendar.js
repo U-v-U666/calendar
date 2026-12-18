@@ -57,6 +57,7 @@
   const DAY_START_HOUR = 6;
   const DAY_END_HOUR = 22;
   const SLOT_DURATION_HOURS = 2;
+  const SLOT_MINUTES = SLOT_DURATION_HOURS * 60;
   const DAY_SLOTS = Array.from(
     { length: (DAY_END_HOUR - DAY_START_HOUR) / SLOT_DURATION_HOURS },
     (_, index) => {
@@ -101,7 +102,7 @@
   }
 
   function daySlots(events) {
-    const slots = DAY_SLOTS.map(slot => ({ ...slot, kind: '', event: null, events: [] }));
+    const slots = DAY_SLOTS.map(slot => ({ ...slot, kind: '', event: null, share: 0, events: [] }));
     for (const event of events) {
       if (event.allDay) continue;
       const start = parseTime(event.startTime);
@@ -121,6 +122,11 @@
         .sort(previewRank)[0];
       slot.kind = winner.kind;
       slot.event = winner.event;
+      // 圆点颜色深浅 = 该日程在本时段内的占比（0–1）。完全落在显示范围外的日程
+      // 只会被挂到边缘时段，此时按日程自身的时长（不超过时段长度）计算占比。
+      slot.share = winner.overlap > 0
+        ? winner.overlap / SLOT_MINUTES
+        : Math.min(parseTime(winner.event.endTime) - parseTime(winner.event.startTime), SLOT_MINUTES) / SLOT_MINUTES;
     }
     return slots;
   }

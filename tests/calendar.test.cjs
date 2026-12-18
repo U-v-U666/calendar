@@ -163,6 +163,34 @@ test('same-slot preview breaks ties by overlap share, time order, then entry ord
   assert.deepEqual(daySlots([]).map(slot => slot.event), Array(8).fill(null));
 });
 
+test('slot share reflects the displayed event occupancy inside the two-hour slot', () => {
+  const at = (id, startTime, endTime, extra = {}) => ({ id, allDay: false, startTime, endTime, createdAt: '2026-12-18T00:00:00Z', ...extra });
+
+  assert.deepEqual(daySlots([]).map(slot => slot.share), Array(8).fill(0));
+  assert.equal(daySlots([at('full', '14:00', '16:00')])[4].share, 1);
+  assert.equal(daySlots([at('half', '14:00', '15:00')])[4].share, 0.5);
+  assert.equal(daySlots([at('quarter', '15:30', '16:00')])[4].share, 0.25);
+
+  // 跨时段的日程在每个时段各按交集时长计算占比。
+  const across = daySlots([at('across', '13:30', '15:00')]);
+  assert.equal(across[3].share, 0.25);
+  assert.equal(across[4].share, 0.5);
+  assert.equal(across[5].share, 0);
+
+  // 占比跟随该时段最终显示的那个日程。
+  const personalLong = at('personal-long', '14:00', '16:00');
+  const importantShort = at('important-short', '15:30', '16:00', { important: true });
+  assert.equal(daySlots([personalLong, importantShort])[4].share, 0.25);
+  const course = at('course', '14:30', '16:00', { origin: { kind: 'nju' } });
+  assert.equal(daySlots([personalLong, course])[4].share, 0.75);
+
+  // 显示范围外的日程挂到边缘时段，按自身时长占比（上限 1）。
+  assert.equal(daySlots([at('early', '04:00', '05:30')])[0].share, 0.75);
+  assert.equal(daySlots([at('clamped', '02:00', '05:30')])[0].share, 1);
+  assert.equal(daySlots([at('partial', '21:00', '23:00')])[7].share, 0.5);
+  assert.equal(daySlots([at('late', '22:30', '23:30')])[7].share, 0.5);
+});
+
 test('week dates run Monday to Sunday across years and stop at the supported date limit', () => {
   assert.deepEqual(weekDays('2026-12-31'), ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']);
   assert.deepEqual(weekDays('9999-12-31'), ['9999-12-27', '9999-12-28', '9999-12-29', '9999-12-30', '9999-12-31', null, null]);
