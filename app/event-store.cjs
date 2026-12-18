@@ -3,6 +3,34 @@ const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { validateDate } = require('./store.cjs');
 const { writeJson } = require('./storage.cjs');
+const { categoryId } = require('./calendar.js');
+
+const defaults = [
+  { id: 'personal', name: '个人', color: '#39999d' },
+  { id: 'course', name: '课程', color: '#5387c4' },
+  { id: 'work', name: '工作', color: '#9271c2' },
+  { id: 'sport', name: '运动', color: '#519c72' },
+  { id: 'activity', name: '活动', color: '#d78141' },
+];
+
+function color(value) {
+  if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error('请选择有效的颜色。');
+  return value.toLowerCase();
+}
+
+function validateCategories(items) {
+  const ids = new Set(), names = new Set();
+  const categories = items.map(item => {
+    const name = text(item.name, 24, '种类名称', true);
+    if (typeof item.id !== 'string' || !item.id || ids.has(item.id)) throw new Error('种类编号无效。');
+    if (names.has(name)) throw new Error('已有同名种类，请换一个名称。');
+    ids.add(item.id);
+    names.add(name);
+    return { id: item.id, name, color: color(item.color) };
+  });
+  if (!ids.size) throw new Error('至少保留一个种类。');
+  return categories;
+}
 
 function text(value, maximum, label, required = false) {
   if (value == null && !required) return '';
@@ -28,6 +56,8 @@ function fields(input) {
   }
   return {
     title: text(input.title, 200, '活动名称', true), date,
+    ...(input.categoryId !== undefined ? { categoryId: text(input.categoryId, 64, '种类编号', true) } : {}),
+    ...(input.color !== undefined ? { color: input.color === null ? null : color(input.color) } : {}),
     location: text(input.location, 300, '地点'), notes: text(input.notes, 3000, '备注'),
     allDay: input.allDay, startTime, endTime, important: input.important === true,
   };
@@ -95,6 +125,7 @@ function coursePlan(current, incoming, semesterId, replace) {
 class EventStore {
   constructor(directory) {
     this.file = path.join(directory, 'events.json');
+    this.categories = structuredClone(defaults);
     this.queue = Promise.resolve();
   }
 
@@ -109,6 +140,8 @@ class EventStore {
     try {
       if (data.version !== 1 || !Array.isArray(data.events)) throw new Error();
       const events = data.events.map(validateEvent);
+      this.categories = validateCategories(data.categories === undefined ? defaults : data.categories);
+      this.checkCategories(events, this.categories);
       if (new Set(events.map(event => event.id)).size !== events.length) throw new Error();
       return (this.events = events);
     } catch {
@@ -119,6 +152,18 @@ class EventStore {
   async read() {
     await this.queue;
     return structuredClone(await this.load());
+  }
+
+  checkCategories(events, categories) {
+    const ids = new Set(categories.map(item => item.id));
+    if (events.some(event => event.categoryId && !ids.has(event.categoryId))) throw new Error('日程种类不存在。');
+  }
+
+  async save(events, categories = this.categories) {
+    this.checkCategories(events, categories);
+    await writeJson(this.file, { version: 1, events, categories });
+    this.events = events;
+    this.categories = categories;
   }
 
   async previewCourses(incoming, semesterId, replace) {
@@ -133,8 +178,7 @@ class EventStore {
       if (revision(current) !== expectedRevision) throw new Error('日程已变化，请重新生成预览后导入。');
       const plan = coursePlan(current, incoming, semesterId, replace);
       if (!plan.added.length && !plan.updated.length && !plan.removed.length) return { events: structuredClone(current), counts: plan.counts, undoToken: null };
-      await writeJson(this.file, { version: 1, events: plan.events });
-      this.events = plan.events;
+      await this.save(plan.events);
       const undoToken = randomUUID();
       this.courseUndo = { token: undoToken, added: plan.added, updated: plan.updated, removed: plan.removed };
       return { events: structuredClone(this.events), counts: plan.counts, undoToken };
@@ -159,8 +203,10 @@ class EventStore {
         else kept++;
       }
       for (const before of this.courseUndo.removed) if (!events.some(event => event.id === before.id)) events.push(before);
-      await writeJson(this.file, { version: 1, events });
-      this.events = events;
+      for (const event of events) {
+        if (event.categoryId && !this.categories.some(item => item.id === event.categoryId)) delete event.categoryId;
+      }
+      await this.save(events);
       this.courseUndo = null;
       return { events: structuredClone(events), kept };
     });
@@ -172,11 +218,30 @@ class EventStore {
     const operation = this.queue.then(async () => {
       const events = structuredClone(await this.load());
       if (!command || typeof command.type !== 'string') throw new Error('无效的操作。');
-      if (command.type === 'create') {
+      let categories = this.categories;
+      if (command.type === 'saveCategory') {
+        const category = { id: command.id ?? randomUUID(), name: command.name, color: command.color };
+        categories = [...categories];
+        if (command.id == null) categories.push(category);
+        else {
+          const index = categories.findIndex(item => item.id === command.id);
+          if (index < 0) throw new Error('种类不存在。');
+          categories[index] = category;
+        }
+        categories = validateCategories(categories);
+      } else if (command.type === 'deleteCategory') {
+        categories = categories.filter(item => item.id !== command.id);
+        if (categories.length === this.categories.length) throw new Error('种类不存在。');
+        if (!categories.some(item => item.id === command.targetId)) throw new Error('请选择其他种类。');
+        for (const event of events) {
+          if (categoryId(event, this.categories) === command.id) event.categoryId = command.targetId;
+        }
+      } else if (command.type === 'create') {
         const now = new Date().toISOString();
         events.push({ id: randomUUID(), ...fields(command), createdAt: now, updatedAt: now });
       } else if (command.type === 'restore') {
         const event = validateEvent(command.event);
+        if (event.categoryId && !categories.some(item => item.id === event.categoryId)) delete event.categoryId;
         if (!events.some(item => item.id === event.id)) events.splice(Math.max(0, Math.min(events.length, command.index || 0)), 0, event);
       } else {
         const index = events.findIndex(event => event.id === command.id);
@@ -185,8 +250,7 @@ class EventStore {
         else if (command.type === 'update') events[index] = { ...events[index], ...fields(command), updatedAt: new Date().toISOString() };
         else throw new Error('无效的操作。');
       }
-      await writeJson(this.file, { version: 1, events });
-      this.events = events;
+      await this.save(events, categories);
       return structuredClone(events);
     });
     this.queue = operation.catch(() => {});

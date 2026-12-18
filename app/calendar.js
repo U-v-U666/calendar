@@ -41,6 +41,19 @@
     return shiftDay(date, -weekday);
   }
 
+  function isoWeekNumber(date) {
+    // Thursday determines the ISO week-year. UTC keeps the day count independent of DST.
+    const thursday = new Date(date + 'T00:00:00Z');
+    thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7));
+    const yearStart = Date.UTC(thursday.getUTCFullYear(), 0, 1);
+    return Math.floor((thursday - yearStart) / 604800000) + 1;
+  }
+
+  function categoryId(event, categories) {
+    const id = event?.categoryId || (event?.origin?.kind === 'nju' ? 'course' : 'personal');
+    return categories && !categories.some(item => item.id === id) ? categories[0].id : id;
+  }
+
   const DAY_START_HOUR = 6;
   const DAY_END_HOUR = 22;
   const SLOT_DURATION_HOURS = 2;
@@ -70,8 +83,25 @@
     return match ? Number(match[1]) * 60 + Number(match[2]) : null;
   }
 
+  function slotOverlapMinutes(event, slot) {
+    const start = parseTime(event.startTime), end = parseTime(event.endTime);
+    if (start === null || end === null || end <= start) return 0;
+    return Math.max(0, Math.min(end, slot.end * 60) - Math.max(start, slot.start * 60));
+  }
+
+  // 同一时段有多个日程时只显示一个标记：重要程度优先，其次时段占用占比高、
+  // 开始/结束时间靠前，最后按录入顺序。
+  function previewRank(a, b) {
+    return KIND_PRIORITY[b.kind] - KIND_PRIORITY[a.kind] ||
+      b.overlap - a.overlap ||
+      parseTime(a.event.startTime) - parseTime(b.event.startTime) ||
+      parseTime(a.event.endTime) - parseTime(b.event.endTime) ||
+      String(a.event.createdAt || '').localeCompare(String(b.event.createdAt || '')) ||
+      a.order - b.order;
+  }
+
   function daySlots(events) {
-    const slots = DAY_SLOTS.map(slot => ({ ...slot, kind: '', events: [] }));
+    const slots = DAY_SLOTS.map(slot => ({ ...slot, kind: '', event: null, events: [] }));
     for (const event of events) {
       if (event.allDay) continue;
       const start = parseTime(event.startTime);
@@ -85,13 +115,46 @@
       for (const index of matched) slots[index].events.push(event);
     }
     for (const slot of slots) {
-      for (const event of slot.events) {
-        const kind = eventKind(event);
-        if (!slot.kind || KIND_PRIORITY[kind] > KIND_PRIORITY[slot.kind]) slot.kind = kind;
-      }
+      if (!slot.events.length) continue;
+      const winner = slot.events
+        .map((event, order) => ({ event, order, kind: eventKind(event), overlap: slotOverlapMinutes(event, slot) }))
+        .sort(previewRank)[0];
+      slot.kind = winner.kind;
+      slot.event = winner.event;
     }
     return slots;
   }
 
-  return { dateKey, monthGrid, shiftMonth, shiftDay, startOfWeek, sortEvents, eventKind, daySlots, DAY_SLOTS };
+  function weekDays(date) {
+    const monday = startOfWeek(date);
+    return Array.from({ length: 7 }, (_, index) => shiftDay(monday, index));
+  }
+
+  function layoutWeekEvents(events, minimumMinutes = 0) {
+    const minimum = Math.max(0, Math.min(1440, minimumMinutes));
+    const items = events.filter(event => !event.allDay).map(event => {
+      const start = parseTime(event.startTime), end = parseTime(event.endTime);
+      if (start === null || end === null || end <= start) return null;
+      const displayStart = Math.min(start, 1440 - minimum);
+      return { event, start, end, displayStart, displayEnd: Math.max(end, displayStart + minimum) };
+    }).filter(Boolean).sort((a, b) => a.displayStart - b.displayStart ||
+      Number(b.event.important === true) - Number(a.event.important === true) || b.end - a.end ||
+      String(a.event.id).localeCompare(String(b.event.id)));
+    let active = [], group = [], columns = 0;
+    const finishGroup = () => { group.forEach(item => { item.columns = columns; }); group = []; columns = 0; };
+    for (const item of items) {
+      active = active.filter(previous => previous.displayEnd > item.displayStart);
+      if (!active.length && group.length) finishGroup();
+      const used = new Set(active.map(previous => previous.column));
+      let column = 0;
+      while (used.has(column)) column++;
+      item.column = column;
+      active.push(item); group.push(item);
+      columns = Math.max(columns, column + 1);
+    }
+    finishGroup();
+    return items;
+  }
+
+  return { dateKey, monthGrid, shiftMonth, shiftDay, startOfWeek, isoWeekNumber, categoryId, sortEvents, eventKind, daySlots, weekDays, layoutWeekEvents, DAY_SLOTS };
 });

@@ -5,7 +5,6 @@ contextBridge.exposeInMainWorld('calender', {
   mutate: command => ipcRenderer.invoke('tasks:mutate', command),
   readEvents: () => ipcRenderer.invoke('events:read'),
   mutateEvent: command => ipcRenderer.invoke('events:mutate', command),
-  njuOpen: () => ipcRenderer.invoke('nju:open'),
   njuStatus: () => ipcRenderer.invoke('nju:status'),
   njuCatalog: () => ipcRenderer.invoke('nju:catalog'),
   njuPreview: options => ipcRenderer.invoke('nju:preview', options),

@@ -1,6 +1,8 @@
 'use strict';
 
 const paths = {
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  pin: '<path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.6"/>',
   star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   edit: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
@@ -14,7 +16,9 @@ let undo = null;
 let toastTimer;
 let actionQueue = Promise.resolve();
 let today = localDate();
-const calendar = { events: [], date: today, month: today.slice(0, 7), ready: false };
+let savedCalendarView = 'month';
+try { if (localStorage.getItem('calender-calendar-view') === 'week') savedCalendarView = 'week'; } catch {}
+const calendar = { events: [], date: today, month: today.slice(0, 7), ready: false, view: savedCalendarView };
 const dates = window.CalenderDates;
 const EVENT_KIND_LABELS = { course: '课程', personal: '个人日程', important: '重要' };
 let calendarEvents = new Map();
@@ -23,7 +27,14 @@ const calendarScroller = new window.CalenderScroller({
   createDay: createCalendarDay, paintDay: paintCalendarDay,
   onMonthChange: month => { calendar.month = month; renderMonthHeading(); },
 });
+const weekView = new window.CalenderWeekView({
+  element: $('week-view'), dates, icon, paintEvent,
+  onChangeWeek: date => selectDate(date),
+  onCreate: defaults => openEventDialog(null, defaults),
+  onEdit: id => { const event = calendar.events.find(item => item.id === id); if (event) openEventDialog(event); },
+});
 let currentPage = 'calendar';
+let settingsReturnPage = 'calendar';
 let editingEventId = null;
 let eventActionQueue = Promise.resolve();
 
@@ -113,15 +124,49 @@ function selectDate(date, focus = false, align = 'nearest') {
   if (!date || date < '1900-01-01' || date > '9999-12-31') return;
   calendar.date = date;
   renderCalendar();
-  calendarScroller.reveal(date, align);
-  if (focus) document.querySelector('.calendar-day.selected')?.focus({ preventScroll: true });
+  if (calendar.view === 'month') {
+    calendarScroller.reveal(date, align);
+    if (focus) document.querySelector('.calendar-day.selected')?.focus({ preventScroll: true });
+  }
 }
 
 function renderMonthHeading() {
-  const [year, month] = calendar.month.split('-').map(Number);
-  $('month-title').textContent = `${year}年${month}月`;
-  $('previous-month').disabled = !dates.shiftMonth(`${calendar.month}-01`, -1);
-  $('next-month').disabled = !dates.shiftMonth(`${calendar.month}-01`, 1);
+  $('week-number').hidden = calendar.view !== 'week';
+  if (calendar.view === 'week') {
+    $('week-number').textContent = `第 ${dates.isoWeekNumber(calendar.date)} 周`;
+    const days = dates.weekDays(calendar.date).filter(Boolean);
+    const [year, month, day] = days[0].split('-').map(Number);
+    const [lastYear, lastMonth, lastDay] = days.at(-1).split('-').map(Number);
+    $('month-title').textContent = `${year}年${month}月${day}日–${lastYear !== year ? `${lastYear}年` : ''}${lastMonth !== month || lastYear !== year ? `${lastMonth}月` : ''}${lastDay}日`;
+    $('previous-month').disabled = !dates.shiftDay(days[0], -7);
+    $('next-month').disabled = !dates.shiftDay(days[0], 7);
+  } else {
+    const [year, month] = calendar.month.split('-').map(Number);
+    $('month-title').textContent = `${year}年${month}月`;
+    $('previous-month').disabled = !dates.shiftMonth(`${calendar.month}-01`, -1);
+    $('next-month').disabled = !dates.shiftMonth(`${calendar.month}-01`, 1);
+  }
+  $('today-icon-date').textContent = Number(today.slice(8));
+  for (const [id, label] of [['previous-month', calendar.view === 'week' ? '上一周' : '上个月'], ['next-month', calendar.view === 'week' ? '下一周' : '下个月'], ['go-today', '回到今天']]) {
+    const button = $(id);
+    button.setAttribute('aria-label', label);
+    if (calendar.view === 'week') button.removeAttribute('title');
+    else button.title = label;
+  }
+}
+
+function setCalendarView(view) {
+  if (!['month', 'week'].includes(view) || calendar.view === view) return;
+  calendar.view = view;
+  try { localStorage.setItem('calender-calendar-view', view); } catch {}
+  renderCalendar();
+  if (view === 'month') { calendarScroller.reveal(calendar.date, 'month'); calendarScroller.resize(); }
+}
+
+function navigateCalendar(direction) {
+  if (calendar.view === 'month') { navigateMonth(direction); return; }
+  if (!dates.shiftDay(dates.startOfWeek(calendar.date), direction * 7)) return;
+  selectDate(dates.shiftDay(calendar.date, direction * 7) || (direction > 0 ? '9999-12-31' : '1900-01-01'));
 }
 
 function navigateMonth(direction) {
@@ -176,11 +221,13 @@ function paintCalendarDay(button) {
     const cell = button.slotCells[index];
     if (!slot.events.length) {
       cell.className = 'day-slot';
+      cell.style.removeProperty('--stripe');
       cell.removeAttribute('title');
       return;
     }
     occupied++;
     cell.className = `day-slot has-event kind-${slot.kind}`;
+    paintEvent(cell, slot.event);
     const details = slot.events
       .map(event => `${EVENT_KIND_LABELS[dates.eventKind(event)]}：${event.title}`)
       .join(' / ');
@@ -188,21 +235,35 @@ function paintCalendarDay(button) {
   });
   const allDayEvents = events.filter(event => event.allDay);
   button.allDayBadge.hidden = !allDayEvents.length;
-  if (allDayEvents.length) button.allDayBadge.title = `全天：${allDayEvents.map(event => event.title).join('、')}`;
-  else button.allDayBadge.removeAttribute('title');
+  if (allDayEvents.length) {
+    paintEvent(button.allDayBadge, allDayEvents[0]);
+    button.allDayBadge.title = `全天：${allDayEvents.map(event => event.title).join('、')}`;
+  } else {
+    button.allDayBadge.style.removeProperty('--stripe');
+    button.allDayBadge.removeAttribute('title');
+  }
   const count = events.length;
   button.setAttribute('aria-label', `${date}${count ? `，${count} 项日程，占用 ${occupied} 个时段` : ''}`);
 }
 
 function renderCalendar() {
+  const weekly = calendar.view === 'week';
+  $('calendar-page').classList.toggle('week-mode', weekly);
+  $('month-content').hidden = weekly;
+  document.querySelector('.agenda-panel').hidden = weekly;
+  $('week-panel').hidden = !weekly;
+  document.querySelectorAll('[data-calendar-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.calendarView === calendar.view)));
   calendarEvents = new Map();
   calendar.events.forEach(event => {
     if (!calendarEvents.has(event.date)) calendarEvents.set(event.date, []);
     calendarEvents.get(event.date).push(event);
   });
   calendarEvents.forEach((events, date) => calendarEvents.set(date, dates.sortEvents(events, true)));
-  if (!$('calendar-days').children.length) calendarScroller.reveal(calendar.date, 'month');
-  calendarScroller.refresh();
+  if (weekly) weekView.render({ date: calendar.date, today, events: calendarEvents, ready: calendar.ready });
+  else {
+    if (!$('calendar-days').children.length) calendarScroller.reveal(calendar.date, 'month');
+    calendarScroller.refresh();
+  }
   renderMonthHeading();
   $('agenda-title').textContent = new Intl.DateTimeFormat('zh-CN', {
     month: 'long', day: 'numeric', weekday: 'short',
@@ -215,7 +276,8 @@ function renderCalendar() {
 function renderEvent(event) {
   const row = document.createElement('article');
   row.className = 'event-row'; row.dataset.id = event.id;
-  row.classList.toggle('important', event.important);
+  paintEvent(row, event);
+  row.classList.toggle('important', event.important === true);
   row.innerHTML = `<span class="event-time"></span><div class="event-body"><div class="event-content"><span class="event-title"></span></div></div><button class="event-edit" data-event-action="edit" title="编辑日程">${icon('edit')}</button>`;
   row.querySelector('.event-time').textContent = event.allDay ? '全天' : `${event.startTime}–${event.endTime}`;
   row.querySelector('.event-title').textContent = event.title;
@@ -239,6 +301,154 @@ function renderEvent(event) {
   return row;
 }
 
+function categoryById(id) {
+  return calendar.categories.find(item => item.id === id);
+}
+
+function paintEvent(element, event) {
+  element.style.setProperty('--stripe', event.color || categoryById(dates.categoryId(event, calendar.categories)).color);
+}
+
+const palette = [
+  ['雾蓝', '#5387c4'], ['薰衣草紫', '#9271c2'], ['杏橙', '#d78141'], ['金黄', '#bd9128'],
+  ['桃粉', '#ce6d8e'], ['草绿', '#519c72'], ['青色', '#39999d'], ['靛蓝', '#727acb'],
+];
+let eventColor = null;
+let editingCategoryId = null;
+
+function showColor(scope, color, following = false) {
+  $(scope + '-color').value = color;
+  for (const button of $(scope + '-palette').children) {
+    button.setAttribute('aria-pressed', String(!following && button.value === color));
+  }
+}
+
+function setEventColor(color) {
+  eventColor = color;
+  const category = categoryById($('event-category').value);
+  $('follow-category').style.setProperty('--stripe', category.color);
+  $('follow-category').setAttribute('aria-pressed', String(color === null));
+  showColor('event', color || category.color, color === null);
+}
+
+function selectCategory(id, color) {
+  const select = $('event-category');
+  select.replaceChildren(...calendar.categories.map(item => new Option(item.name, item.id)));
+  select.value = id;
+  setEventColor(color);
+}
+
+for (const scope of ['category', 'event']) {
+  const choose = color => scope === 'event' ? setEventColor(color) : showColor(scope, color);
+  for (const [name, color] of palette) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = name;
+    button.setAttribute('aria-label', name);
+    button.value = color;
+    button.style.setProperty('--stripe', color);
+    button.addEventListener('click', () => choose(color));
+    $(scope + '-palette').append(button);
+  }
+  $(scope + '-color').addEventListener('input', event => choose(event.target.value));
+}
+$('follow-category').addEventListener('click', () => setEventColor(null));
+$('event-category').addEventListener('change', () => setEventColor(eventColor));
+
+function renderCategories() {
+  $('add-category').disabled = !calendar.ready;
+  if (!calendar.ready) return;
+  const counts = new Map();
+  for (const event of calendar.events) {
+    const id = dates.categoryId(event, calendar.categories);
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  $('category-list').replaceChildren(...calendar.categories.map(category => {
+    const row = document.createElement('div');
+    row.className = 'category-line';
+    row.style.setProperty('--stripe', category.color);
+    const count = counts.get(category.id) || 0;
+    const name = document.createElement('span');
+    name.className = 'category-label';
+    name.textContent = category.name;
+    const total = document.createElement('span');
+    total.textContent = count + ' 项';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.title = '编辑种类';
+    edit.setAttribute('aria-label', '编辑' + category.name);
+    edit.innerHTML = icon('edit');
+    edit.onclick = () => openCategory(category);
+    row.append(name, total, edit);
+    if (calendar.categories.length > 1) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'remove-kind';
+      remove.title = '删除种类';
+      remove.setAttribute('aria-label', '删除' + category.name);
+      remove.append($('delete-event').querySelector('svg').cloneNode(true));
+      remove.onclick = () => {
+        $('remove-category-form').dataset.id = category.id;
+        $('remove-category-title').textContent = '删除“' + category.name + '”？';
+        $('transfer-row').hidden = !count;
+        $('transfer-label').textContent = count + ' 项日程移至';
+        $('transfer-category').replaceChildren(...calendar.categories.filter(item => item.id !== category.id)
+          .map(item => new Option(item.name, item.id)));
+        $('remove-error').textContent = '';
+        $('remove-category').showModal();
+      };
+      row.append(remove);
+    }
+    return row;
+  }));
+}
+$('add-category').onclick = () => openCategory();
+$('cancel-remove').onclick = () => $('remove-category').close();
+$('remove-category').oncancel = event => { if ($('confirm-remove').disabled) event.preventDefault(); };
+$('remove-category-form').onsubmit = async event => {
+  event.preventDefault();
+  if ($('confirm-remove').disabled) return;
+  $('confirm-remove').disabled = $('cancel-remove').disabled = true;
+  try {
+    await mutateEvent({ type: 'deleteCategory', id: event.currentTarget.dataset.id, targetId: $('transfer-category').value });
+    $('remove-category').close();
+  } catch (error) {
+    $('remove-error').textContent = error.message;
+  } finally {
+    $('confirm-remove').disabled = $('cancel-remove').disabled = false;
+  }
+};
+
+function openCategory(category) {
+  editingCategoryId = category?.id ?? null;
+  $('category-heading').textContent = category ? '编辑种类' : '新建种类';
+  $('category-name').value = category?.name || '';
+  $('category-error').textContent = '';
+  showColor('category', category?.color || '#ce6d8e');
+  $('category-dialog').showModal();
+  $('category-name').focus();
+}
+$('new-category').addEventListener('click', () => openCategory());
+$('edit-category').addEventListener('click', () => openCategory(categoryById($('event-category').value)));
+$('cancel-category').addEventListener('click', () => $('category-dialog').close());
+$('category-dialog').addEventListener('cancel', event => {
+  if ($('save-category').disabled) event.preventDefault();
+});
+$('category-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('save-category').disabled) return;
+  $('save-category').disabled = $('cancel-category').disabled = true;
+  try {
+    await mutateEvent({ type: 'saveCategory', id: editingCategoryId, name: $('category-name').value, color: $('category-color').value });
+    if ($('event-dialog').open) selectCategory(editingCategoryId ?? calendar.categories.at(-1).id, eventColor);
+    $('category-dialog').close();
+  } catch (error) {
+    $('category-error').textContent = error.message;
+  } finally {
+    $('save-category').disabled = $('cancel-category').disabled = false;
+  }
+});
+
 function mutateEvent(command) {
   const operation = eventActionQueue.then(async () => {
     if (!calendar.ready) throw new Error('日程尚未加载完成，请稍后重试。');
@@ -247,6 +457,8 @@ function mutateEvent(command) {
       const response = await window.calender.mutateEvent(command);
       if (!response.ok) throw new Error(response.error);
       calendar.events = response.events;
+      calendar.categories = response.categories;
+      if (currentPage === 'settings') renderCategories();
       $('save-status').textContent = '已保存到本机';
       renderCalendar();
     } catch (error) {
@@ -265,15 +477,20 @@ async function loadEvents() {
     const response = await window.calender.readEvents();
     if (!response.ok) throw new Error(response.error);
     calendar.events = response.events;
+    calendar.categories = response.categories;
     calendar.ready = true;
     $('events-load-error').hidden = true;
+    $('week-events-load-error').hidden = true;
     $('add-event').disabled = false;
   } catch (error) {
     calendar.ready = false;
     $('events-load-error-message').textContent = error.message;
+    $('week-events-load-error-message').textContent = error.message;
     $('events-load-error').hidden = false;
+    $('week-events-load-error').hidden = false;
   }
   $('calendar-page').setAttribute('aria-busy', 'false');
+  if (currentPage === 'settings') renderCategories();
   renderCalendar();
 }
 
@@ -293,10 +510,11 @@ function syncAllDay() {
   $('event-end').required = !allDay;
 }
 
-function openEventDialog(event = null) {
+function openEventDialog(event = null, defaults = {}) {
   if (!calendar.ready) return;
   editingEventId = event?.id || null;
   $('event-form').reset();
+  selectCategory(dates.categoryId(event, calendar.categories), event?.color ?? null);
   $('event-dialog-title').textContent = event ? '编辑日程' : '新建日程';
   $('save-event').textContent = event ? '保存' : '添加';
   $('save-event').disabled = false;
@@ -305,13 +523,13 @@ function openEventDialog(event = null) {
   $('delete-event').disabled = false;
   $('delete-event').setAttribute('aria-label', event ? `删除日程：${event.title}` : '删除日程');
   $('event-title').value = event?.title || '';
-  $('event-date').value = event?.date || calendar.date;
+  $('event-date').value = event?.date || defaults.date || calendar.date;
   $('event-location').value = event?.location || '';
   $('event-notes').value = event?.notes || '';
-  $('event-all-day').checked = event?.allDay || false;
+  $('event-all-day').checked = event?.allDay ?? defaults.allDay ?? false;
   $('event-important').checked = event?.important || false;
-  $('event-start').value = event?.startTime || '09:00';
-  $('event-end').value = event?.endTime || '10:00';
+  $('event-start').value = event?.startTime || defaults.startTime || '09:00';
+  $('event-end').value = event?.endTime || defaults.endTime || '10:00';
   $('event-start-picker').value = $('event-start').value;
   $('event-end-picker').value = $('event-end').value;
   $('event-form-error').textContent = '';
@@ -386,17 +604,25 @@ document.querySelectorAll('[data-window]').forEach(button => button.addEventList
   if (button.dataset.window === 'close') await Promise.all([actionQueue, eventActionQueue]);
   window.calender.control(button.dataset.window);
 }));
-document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => {
-  currentPage = button.dataset.page;
-  $('calendar-page').hidden = currentPage !== 'calendar';
-  $('tasks-page').hidden = currentPage !== 'tasks';
-  if (currentPage === 'calendar') calendarScroller.resize();
+function showPage(page) {
+  const previous = currentPage;
+  if (page === 'settings' && previous !== 'settings') settingsReturnPage = previous;
+  currentPage = page;
+  $('calendar-page').hidden = page !== 'calendar';
+  $('tasks-page').hidden = page !== 'tasks';
+  $('settings-page').hidden = page !== 'settings';
+  if (page === 'settings') renderCategories();
+  if (page === 'calendar') { renderCalendar(); if (calendar.view === 'month') calendarScroller.resize(); }
   document.querySelectorAll('[data-page]').forEach(link => {
-    link.classList.toggle('active', link.dataset.page === currentPage);
-    if (link.dataset.page === currentPage) link.setAttribute('aria-current', 'page');
+    link.classList.toggle('active', link.dataset.page === page);
+    if (link.dataset.page === page) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-}));
+  if (page !== previous) document.dispatchEvent(new CustomEvent('calender:page-changed', { detail: { page, previous } }));
+}
+document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => showPage(button.dataset.page)));
+$('settings-back').addEventListener('click', () => showPage(settingsReturnPage));
+document.addEventListener('calender:settings-done', () => showPage(settingsReturnPage));
 document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
   state.view = button.dataset.view;
   state.status = state.view === 'completed' ? 'done' : 'pending';
@@ -481,9 +707,11 @@ $('undo-delete').addEventListener('click', async () => {
 });
 $('retry-load').addEventListener('click', load);
 $('retry-events').addEventListener('click', loadEvents);
-$('previous-month').addEventListener('click', () => navigateMonth(-1));
-$('next-month').addEventListener('click', () => navigateMonth(1));
-$('go-today').addEventListener('click', () => selectDate(localDate(), false, 'month'));
+$('retry-week-events').addEventListener('click', loadEvents);
+$('previous-month').addEventListener('click', () => navigateCalendar(-1));
+$('next-month').addEventListener('click', () => navigateCalendar(1));
+document.querySelectorAll('[data-calendar-view]').forEach(button => button.addEventListener('click', () => setCalendarView(button.dataset.calendarView)));
+$('go-today').addEventListener('click', () => { updateDate(); selectDate(today, false, 'month'); });
 $('calendar-days').addEventListener('click', event => {
   const day = event.target.closest('[data-date]');
   if (day && !day.disabled) selectDate(day.dataset.date, true);
@@ -556,6 +784,7 @@ $('event-form').addEventListener('submit', async event => {
     await mutateEvent({
       type: editingEventId ? 'update' : 'create', id: editingEventId,
       title: $('event-title').value, date: selectedDate,
+      categoryId: $('event-category').value, color: eventColor,
       location: $('event-location').value, notes: $('event-notes').value,
       allDay: $('event-all-day').checked,
       important: $('event-important').checked,
@@ -597,11 +826,12 @@ $('event-list').addEventListener('click', event => {
   if (item) openEventDialog(item);
 });
 document.addEventListener('keydown', event => {
-  const dialogOpen = $('task-dialog').open || $('event-dialog').open || $('nju-dialog').open;
+  const dialogOpen = $('task-dialog').open || $('event-dialog').open;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
     event.preventDefault();
     if (!dialogOpen) {
-      if (currentPage === 'calendar') openEventDialog(); else openDialog();
+      if (currentPage === 'calendar') openEventDialog();
+      else if (currentPage === 'tasks') openDialog();
     }
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -621,8 +851,13 @@ document.addEventListener('calender:courses-imported', event => {
 function updateDate() {
   const nextDate = localDate();
   if (nextDate !== today) { today = nextDate; render(); renderCalendar(); }
+  else if (calendar.view === 'week') weekView.updateTime();
 }
-setInterval(updateDate, 60000);
+function tickMinute() {
+  updateDate();
+  setTimeout(tickMinute, 60000 - Date.now() % 60000);
+}
+tickMinute();
 window.addEventListener('focus', updateDate);
 load();
 renderCalendar();

@@ -30,7 +30,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180, height: 820, minWidth: 850, minHeight: 640,
     title: 'Calender', frame: false, show: false,
-    backgroundColor: '#fbfdfb',
+    backgroundColor: '#fafaf9',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -86,12 +86,12 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle('events:read', async event => {
       trusted(event);
-      try { return { ok: true, events: await eventStore.read() }; }
+      try { return { ok: true, events: await eventStore.read(), categories: eventStore.categories }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('events:mutate', async (event, command) => {
       trusted(event);
-      try { return { ok: true, events: await eventStore.mutate(command) }; }
+      try { return { ok: true, events: await eventStore.mutate(command), categories: eventStore.categories }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     const njuHandler = (name, action) => ipcMain.handle(name, async (event, ...args) => {
@@ -99,9 +99,8 @@ if (!app.requestSingleInstanceLock()) {
       try { return { ok: true, ...await action(...args) }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
-    njuHandler('nju:open', () => ({ state: njuImporter.open() }));
     njuHandler('nju:status', () => ({ state: njuImporter.publicState() }));
-    njuHandler('nju:catalog', async () => ({ state: await njuImporter.readSemesters() }));
+    njuHandler('nju:catalog', async () => ({ state: await njuImporter.readOrLogin() }));
     njuHandler('nju:preview', options => njuImporter.makePreview(options));
     njuHandler('nju:commit', token => njuImporter.commit(token));
     njuHandler('nju:undo', token => eventStore.undoCourseImport(token));

@@ -5,7 +5,8 @@ const SCHOOL_ORIGIN = 'https://ehallapp.nju.edu.cn';
 const ENTRY = `${SCHOOL_ORIGIN}/jwapp/sys/wdkb/*default/index.do#/xskcb`;
 const API = `${SCHOOL_ORIGIN}/jwapp/sys/wdkb/modules/`;
 const REQUEST_WORLD = 1001;
-const LOGIN_REQUIRED = '请先在学校窗口登录并进入“我的课表”，再点击“读取学期”。';
+const LOGIN_REQUIRED = '登录已过期，请点击“读取学期”重新登录。';
+function loginRequired() { return Object.assign(new Error(LOGIN_REQUIRED), { code: 'NJU_LOGIN_REQUIRED' }); }
 
 // Run only read-only course requests in an isolated browser world. Using the
 // authenticated page's own origin preserves SameSite cookies without copying
@@ -18,11 +19,11 @@ async function requestInSchool({ id, url, form }) {
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(url, {
-      method: form ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      method: form ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
       headers: { 'X-Requested-With': 'XMLHttpRequest', ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' } : {}) },
       ...(form ? { body: new URLSearchParams(form).toString() } : {}), signal: controller.signal,
     });
-    if (response.status === 401 || response.status === 403) return { loginRequired: true };
+    if (response.type === 'opaqueredirect' || response.status === 401 || response.status === 403) return { loginRequired: true };
     if (!response.ok) return { error: `学校接口暂时不可用（${response.status}），请稍后重试。` };
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -63,7 +64,7 @@ class NjuImporter {
     Object.assign(this, { BrowserWindow, parent, eventStore, notify });
     this.schoolSession = session.fromPartition('nju-course-import');
     this.schoolSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    this.state = { phase: 'idle', message: '请在学校窗口登录后读取学期。', semesters: [], currentId: '' };
+    this.state = { phase: 'idle', message: '', semesters: [], currentId: '' };
     this.preview = null;
     this.requestId = 0;
     this.catalogGeneration = 0;
@@ -77,14 +78,16 @@ class NjuImporter {
     if (!this.disposed) this.notify(this.publicState());
   }
 
-  open() {
+  open({ reload = false } = {}) {
     this.preview = null;
+    clearTimeout(this.autoCatalogTimer);
+    this.autoCatalogTimer = null;
+    this.publish({ phase: 'login', message: '等待学校登录…' });
     if (this.loginWindow && !this.loginWindow.isDestroyed()) {
-      this.loginWindow.show(); this.loginWindow.focus();
-      if (!this.state.semesters.length) this.publish({ phase: 'login', message: '请在学校窗口完成统一身份认证。' });
+      if (reload) this.loadEntry(this.loginWindow);
+      else { this.loginWindow.show(); this.loginWindow.focus(); }
       return this.publicState();
     }
-    this.publish({ phase: 'login', message: '请在学校窗口完成统一身份认证。' });
     const window = new this.BrowserWindow({
       width: 1040, height: 780, minWidth: 780, minHeight: 580,
       show: false, autoHideMenuBar: true,
@@ -96,7 +99,10 @@ class NjuImporter {
       if (window.isDestroyed()) return;
       const url = window.webContents.getURL();
       if (schoolUrl(url)) window.setTitle(`南京大学课表 — ${new URL(url).hostname}`);
-      if (schoolUrl(url) && !courseUrl(url) && !this.catalogRequest) this.publish({ phase: 'login', message: '请在学校窗口完成统一身份认证。' });
+      if (schoolUrl(url) && !courseUrl(url) && !this.catalogRequest) {
+        this.publish({ phase: 'login', message: '等待学校登录…' });
+        window.show(); window.focus();
+      }
       if (courseUrl(url) && this.state.phase !== 'ready') this.autoReadSemesters();
     };
     window.webContents.on('page-title-updated', event => event.preventDefault());
@@ -108,26 +114,51 @@ class NjuImporter {
     });
     window.webContents.on('did-finish-load', check);
     window.webContents.on('did-navigate-in-page', check);
-    window.once('ready-to-show', () => { window.show(); window.focus(); });
+    window.once('ready-to-show', () => {
+      const url = window.webContents.getURL();
+      if (schoolUrl(url) && !courseUrl(url)) { window.show(); window.focus(); }
+    });
     window.on('closed', () => {
       if (this.loginWindow === window) this.loginWindow = null;
-      if (this.state.phase === 'login') this.publish({ phase: 'idle', message: '登录窗口已关闭，可重新打开。' });
+      this.catalogGeneration++;
+      clearTimeout(this.autoCatalogTimer);
+      this.autoCatalogTimer = null;
+      if (this.state.phase !== 'ready') this.publish({ phase: 'idle', message: '' });
     });
+    this.loadEntry(window);
+    return this.publicState();
+  }
+
+  loadEntry(window) {
     window.loadURL(ENTRY).catch(error => {
       if (window.isDestroyed() || this.disposed || (error.code === 'ERR_ABORTED' && schoolUrl(window.webContents.getURL()))) return;
       this.publish({ phase: 'error', message: '学校页面暂时无法打开，请检查网络或校园网连接后重试。' });
     });
-    return this.publicState();
+  }
+
+  async readOrLogin() {
+    const generation = this.catalogGeneration;
+    this.preview = null;
+    if (!this.loginWindow || this.loginWindow.isDestroyed() || !courseUrl(this.loginWindow.webContents.getURL())) return this.open();
+    try { return await this.readSemesters(); }
+    catch (error) {
+      if (generation !== this.catalogGeneration || this.disposed) return this.publicState();
+      if (error.code === 'NJU_LOGIN_REQUIRED') return this.open({ reload: true });
+      throw error;
+    }
   }
 
   async request(path, form) {
     const window = this.loginWindow;
-    if (!window || window.isDestroyed() || !courseUrl(window.webContents.getURL())) throw new Error(LOGIN_REQUIRED);
+    if (!window || window.isDestroyed() || !courseUrl(window.webContents.getURL())) throw loginRequired();
     const code = `(${requestInSchool.toString()})(${JSON.stringify({ id: randomUUID(), url: `${API}${path}`, form })})`;
     let result;
     try { result = await window.webContents.executeJavaScriptInIsolatedWorld(REQUEST_WORLD, [{ code }]); }
-    catch { throw new Error('学校页面已关闭或切换，请重新打开登录窗口后读取。'); }
-    if (result.loginRequired) throw new Error(LOGIN_REQUIRED);
+    catch {
+      if (window.isDestroyed() || !courseUrl(window.webContents.getURL())) throw loginRequired();
+      throw new Error('学校页面已切换，请重新读取学期。');
+    }
+    if (result.loginRequired) throw loginRequired();
     if (result.error) throw new Error(result.error);
     try { return JSON.parse(result.text); }
     catch { throw new Error('登录状态可能已过期，请在学校窗口重新登录后再读取。'); }
@@ -164,7 +195,9 @@ class NjuImporter {
         if (!this.parent.isDestroyed()) { this.parent.show(); this.parent.focus(); }
         return this.publicState();
       } catch (error) {
-        if (generation === this.catalogGeneration && !this.disposed) this.publish({ phase: 'error', message: error.message });
+        if (generation === this.catalogGeneration && !this.disposed) this.publish({
+          phase: error.code === 'NJU_LOGIN_REQUIRED' ? 'login' : 'error', message: error.message,
+        });
         throw error;
       } finally { this.catalogRequest = null; }
     })();

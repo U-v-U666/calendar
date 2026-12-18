@@ -1,6 +1,19 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { monthGrid, shiftMonth, shiftDay, startOfWeek, sortEvents, eventKind, daySlots, DAY_SLOTS } = require('../app/calendar.js');
+const { monthGrid, shiftMonth, shiftDay, startOfWeek, isoWeekNumber, categoryId, sortEvents, eventKind, daySlots, weekDays, layoutWeekEvents, DAY_SLOTS } = require('../app/calendar.js');
+
+test('week badge follows Monday-based ISO week years', () => {
+  assert.equal(isoWeekNumber('2026-12-18'), 51);
+  assert.equal(isoWeekNumber('2027-01-03'), 53);
+  assert.equal(isoWeekNumber('2027-01-04'), 1);
+  assert.equal(isoWeekNumber('2024-12-30'), 1);
+});
+
+test('legacy entries use origin defaults until explicitly categorized', () => {
+  assert.equal(categoryId({}), 'personal');
+  assert.equal(categoryId({ origin: { kind: 'nju' } }), 'course');
+  assert.equal(categoryId({ origin: { kind: 'nju' }, categoryId: 'sport' }), 'sport');
+});
 
 test('month grids start on Monday and include leap days and year transitions', () => {
   const leap = monthGrid(2024, 2);
@@ -105,4 +118,84 @@ test('all-day events stay out of time slots and same-slot shapes follow priority
   assert.equal(courseSlots.filter(slot => slot.events.length).length, 1);
   assert.equal(daySlots([personal, important])[4].kind, 'important');
   assert.equal(daySlots([personal])[4].kind, 'personal');
+});
+
+test('same-slot preview breaks ties by overlap share, time order, then entry order', () => {
+  const base = { allDay: false, important: false, createdAt: '2026-12-18T00:00:00Z' };
+  const pick = (events, index = 4) => {
+    const slot = daySlots(events)[index];
+    return slot.event && slot.event.id;
+  };
+
+  // 重要日程即使只占该时段的一小部分也优先。
+  const importantShort = { ...base, id: 'important-short', important: true, startTime: '15:30', endTime: '16:00' };
+  const personalLong = { ...base, id: 'personal-long', startTime: '14:00', endTime: '16:00' };
+  const importantSlots = daySlots([personalLong, importantShort]);
+  assert.equal(importantSlots[4].kind, 'important');
+  assert.equal(importantSlots[4].event.id, 'important-short');
+  assert.equal(importantSlots[4].events.length, 2);
+
+  // 重要程度相同，时段占用占比更高者优先，与录入顺序和开始时间先后无关。
+  const shortEarly = { ...base, id: 'short-early', startTime: '14:00', endTime: '14:30' };
+  const longLate = { ...base, id: 'long-late', startTime: '15:00', endTime: '16:00' };
+  assert.equal(pick([shortEarly, longLate]), 'long-late');
+  assert.equal(pick([longLate, shortEarly]), 'long-late');
+
+  // 占比相同，按时间先后（开始时间，其次结束时间）。
+  const early = { ...base, id: 'early', startTime: '14:00', endTime: '15:00' };
+  const late = { ...base, id: 'late', startTime: '15:00', endTime: '16:00' };
+  assert.equal(pick([late, early]), 'early');
+  const longerSameStart = { ...base, id: 'longer-same-start', startTime: '15:00', endTime: '17:00' };
+  const shorterSameStart = { ...base, id: 'shorter-same-start', startTime: '15:00', endTime: '16:00' };
+  assert.equal(pick([longerSameStart, shorterSameStart]), 'shorter-same-start');
+
+  // 开始、结束和占比都相同，按录入顺序（createdAt，其次数组顺序）。
+  const firstEntered = { ...base, id: 'first-entered', startTime: '14:00', endTime: '15:00', createdAt: '2026-12-18T01:00:00Z' };
+  const nextEntered = { ...base, id: 'next-entered', startTime: '14:00', endTime: '15:00', createdAt: '2026-12-18T02:00:00Z' };
+  assert.equal(pick([nextEntered, firstEntered]), 'first-entered');
+  const sameTimeA = { ...base, id: 'same-time-a', startTime: '14:00', endTime: '15:00' };
+  const sameTimeB = { ...base, id: 'same-time-b', startTime: '14:00', endTime: '15:00' };
+  assert.equal(pick([sameTimeA, sameTimeB]), 'same-time-a');
+  const tieA = { ...base, title: '并列 A', startTime: '13:30', endTime: '14:30' };
+  const tieB = { ...base, title: '并列 B', startTime: '13:30', endTime: '14:30' };
+  assert.equal(daySlots([tieB, tieA])[4].kind, 'personal');
+  assert.equal(daySlots([tieB, tieA])[4].event.title, '并列 B');
+  assert.deepEqual(daySlots([]).map(slot => slot.event), Array(8).fill(null));
+});
+
+test('week dates run Monday to Sunday across years and stop at the supported date limit', () => {
+  assert.deepEqual(weekDays('2026-12-31'), ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']);
+  assert.deepEqual(weekDays('9999-12-31'), ['9999-12-27', '9999-12-28', '9999-12-29', '9999-12-30', '9999-12-31', null, null]);
+});
+
+test('overlapping weekly events occupy separate columns while adjacent events share the full width', () => {
+  const at = (id, startTime, endTime) => ({ id, allDay: false, startTime, endTime });
+  const items = layoutWeekEvents([at('a', '09:00', '12:00'), at('b', '09:30', '10:30'), at('c', '10:00', '11:00'), at('d', '12:00', '13:00')]);
+  assert.deepEqual(items.map(item => item.columns), [3, 3, 3, 1]);
+  assert.deepEqual(items.map(item => item.column), [0, 1, 2, 0]);
+  for (const a of items) for (const b of items) {
+    if (a !== b && a.start < b.end && b.start < a.end) assert.notEqual(a.column, b.column);
+  }
+});
+
+test('short weekly blocks remain clickable without overlapping or extending beyond midnight', () => {
+  const source = [
+    { id: 'first', startTime: '12:00', endTime: '12:05' },
+    { id: 'second', startTime: '12:05', endTime: '12:10' },
+    { id: 'late', startTime: '23:58', endTime: '23:59' },
+  ];
+  const before = JSON.stringify(source);
+  const items = layoutWeekEvents(source, 22.5);
+  assert.notEqual(items[0].column, items[1].column);
+  assert.ok(items.every(item => item.displayEnd - item.displayStart >= 22.5 && item.displayStart >= 0 && item.displayEnd <= 1440));
+  assert.equal(items.at(-1).start, 1438);
+  assert.equal(JSON.stringify(source), before);
+});
+
+test('all-day or malformed arrangements are excluded from the timed weekly layout', () => {
+  assert.deepEqual(layoutWeekEvents([
+    { allDay: true, startTime: null, endTime: null },
+    { startTime: '25:00', endTime: '26:00' },
+    { startTime: '11:00', endTime: '10:00' },
+  ]), []);
 });

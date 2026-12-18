@@ -24,6 +24,7 @@ async function main() {
     return page;
   };
   const screenshot = async (page, name) => {
+    if (process.env.CALENDER_SCREENSHOTS !== '1') return;
     await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const png = await app.evaluate(async ({ BrowserWindow }) => {
@@ -48,6 +49,33 @@ async function main() {
       select: getComputedStyle(document.getElementById('sort')).userSelect,
     }));
     assert.deepEqual(selectionStyles, { body: 'none', titlebar: 'none', input: 'text', textarea: 'text', select: 'text' });
+    const settingsButton = page.locator('#open-settings');
+    assert.equal(await settingsButton.isVisible(), true);
+    assert.equal(await page.locator('#settings-panel').count(), 0);
+    assert.equal(await page.locator('#nju-dialog').count(), 0);
+    assert.equal(await page.locator('.month-header #import-nju').count(), 0);
+    assert.equal(await page.locator('#import-nju').count(), 0);
+    const settingsBox = await settingsButton.boundingBox();
+    const windowSize = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    assert.ok(settingsBox.x < 32 && settingsBox.y > windowSize.height * 0.7, 'Settings icon sits in the bottom-left corner.');
+    assert.equal(await page.locator('#settings-page').isVisible(), false);
+    await settingsButton.click();
+    await page.locator('#settings-page').waitFor({ state: 'visible' });
+    await page.locator('#calendar-page').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.getElementById('nju-status').textContent !== '正在读取登录状态…');
+    assert.equal(await settingsButton.getAttribute('aria-current'), 'page');
+    assert.equal(await settingsButton.evaluate(element => element.classList.contains('active')), true);
+    assert.equal(await page.locator('#settings-back').isVisible(), true);
+    assert.equal(await page.locator('#nju-cancel').isVisible(), true);
+    assert.equal(await page.locator('#nju-commit').isVisible(), true);
+    assert.equal(await page.locator('#nju-commit').isDisabled(), true);
+    assert.equal(await page.locator('.settings-footer').count(), 0);
+    assert.equal(await page.locator('#nju-commit').evaluate(el => el.closest('.settings-section')?.getAttribute('aria-labelledby')), 'nju-settings-title');
+    await screenshot(page, 'settings-page.png');
+    await page.locator('#settings-back').click();
+    await page.locator('#settings-page').waitFor({ state: 'hidden' });
+    await page.locator('#calendar-page').waitFor({ state: 'visible' });
+    assert.equal(await settingsButton.getAttribute('aria-current'), null);
     await screenshot(page, 'calendar-empty.png');
     const viewport = page.locator('#calendar-scroll');
     const agendaBeforeScroll = await page.locator('#agenda-title').innerText();
@@ -130,7 +158,7 @@ async function main() {
       number: getComputedStyle(element.querySelector('.day-number')).backgroundColor,
       weight: getComputedStyle(element.querySelector('.day-number')).fontWeight,
     }));
-    assert.deepEqual(todayStyle, { cell: 'rgb(174, 217, 185)', number: 'rgba(0, 0, 0, 0)', weight: '600' });
+    assert.deepEqual(todayStyle, { cell: 'rgb(243, 250, 246)', number: 'rgb(39, 116, 87)', weight: '600' });
     await page.locator('#add-event').click();
     assert.equal(await page.locator('#event-date').inputValue(), selectedDate);
     assert.equal((await page.locator('#event-dialog').innerText()).includes('可选'), false);
@@ -248,8 +276,11 @@ async function main() {
       '08:00–10:00 · 个人日程：整理资料 / 个人日程：准备报告 / 个人日程：确认设计 / 个人日程：晚间阅读');
     assert.equal(await occupiedSlots.nth(1).getAttribute('title'), '14:00–16:00 · 重要：项目讨论');
     assert.equal(await occupiedSlots.nth(2).getAttribute('title'), '20:00–22:00 · 重要：重要评审');
-    assert.equal(await occupiedSlots.nth(0).evaluate(slot => getComputedStyle(slot, '::after').borderTopColor), 'rgb(43, 81, 56)');
-    assert.equal(await occupiedSlots.nth(1).evaluate(slot => getComputedStyle(slot, '::after').backgroundColor), 'rgb(43, 81, 56)');
+    assert.equal(
+      await occupiedSlots.nth(0).evaluate(slot => getComputedStyle(slot, '::after').borderTopColor),
+      await occupiedSlots.nth(1).evaluate(slot => getComputedStyle(slot, '::after').backgroundColor),
+      'Important markers retain the category color.',
+    );
     const dotsInsideCells = () => page.locator('.calendar-day').evaluateAll(days => days.every(day => {
       const box = day.getBoundingClientRect();
       return Array.from(day.querySelectorAll('.day-slot')).every(slot => {
@@ -330,6 +361,14 @@ async function main() {
 
     await page.locator('[data-page="tasks"]').click();
     await page.locator('#empty-state').getByText('暂无任务').waitFor();
+    assert.equal(await settingsButton.isVisible(), true);
+    await settingsButton.click();
+    await page.locator('#settings-page').waitFor({ state: 'visible' });
+    await page.locator('#tasks-page').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.getElementById('nju-status').textContent !== '正在读取登录状态…');
+    await page.locator('#settings-back').click();
+    await page.locator('#tasks-page').waitFor({ state: 'visible' });
+    await page.locator('#settings-page').waitFor({ state: 'hidden' });
     await screenshot(page, 'empty.png');
 
     await page.locator('#quick-title').fill('整理本周的工作计划');

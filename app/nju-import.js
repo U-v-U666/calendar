@@ -3,15 +3,34 @@
   const $ = id => document.getElementById(id);
   let catalog = null;
   let preview = null;
+  let baseline = null;
   let busy = false;
   let committing = false;
   let initializedPeriods = false;
+  let generation = 0;
+
+  function setStatus(message, visible = true) {
+    $('nju-status').textContent = message;
+    $('nju-status').hidden = !visible || !message;
+  }
+
+  function setError(message) {
+    setStatus('');
+    if ($('nju-error').textContent !== message) $('nju-error').textContent = message;
+  }
+
+  function showFeedback(state) {
+    if (state.phase === 'error') setError(state.message);
+    else {
+      $('nju-error').textContent = '';
+      setStatus(state.message, state.phase === 'loading');
+    }
+  }
 
   function controls() {
     const ready = Boolean(catalog?.semesters.length);
     $('nju-options').disabled = busy || !ready;
     $('nju-preview').disabled = busy || !ready;
-    $('nju-login').disabled = busy;
     $('nju-refresh').disabled = busy;
     $('nju-cancel').disabled = committing;
     $('nju-commit').disabled = busy || !preview || !['added', 'updated', 'removed'].some(key => preview.counts[key] > 0);
@@ -32,7 +51,7 @@
 
   function showState(state) {
     catalog = state;
-    $('nju-status').textContent = state.message;
+    showFeedback(state);
     const previous = $('nju-semester').value;
     const selected = state.semesters.some(item => item.id === previous) ? previous :
       state.semesters.some(item => item.id === state.currentId) ? state.currentId : state.semesters[0]?.id || '';
@@ -63,7 +82,26 @@
       }));
       initializedPeriods = true;
     }
+    baseline = {
+      semester: selected,
+      start: $('nju-start').value,
+      periods: (state.periods || []).flat(),
+      replace: true,
+    };
     controls();
+  }
+
+  function restoreBaseline() {
+    if (baseline) {
+      $('nju-semester').value = baseline.semester;
+      $('nju-start').value = baseline.start;
+      Array.from($('nju-periods').querySelectorAll('input')).forEach((input, index) => {
+        if (baseline.periods[index] !== undefined) input.value = baseline.periods[index];
+      });
+      $('nju-replace').checked = baseline.replace;
+    }
+    invalidate();
+    if (catalog) showFeedback(catalog);
   }
 
   function renderPreview(result) {
@@ -91,53 +129,71 @@
     controls();
   }
 
-  window.calender.onNjuState(showState);
-  $('import-nju').addEventListener('click', async () => {
+  async function enterPage() {
+    const run = ++generation;
     invalidate();
-    $('nju-dialog').showModal();
+    setStatus('正在读取登录状态…');
     try {
       const result = await window.calender.njuStatus();
+      if (run !== generation || $('settings-page').hidden) return;
       if (!result.ok) throw new Error(result.error);
       showState(result.state);
-      if (!result.state.semesters.length) {
-        const opened = await window.calender.njuOpen();
-        if (!opened.ok) throw new Error(opened.error);
-        showState(opened.state);
+    } catch (error) {
+      if (run === generation && !$('settings-page').hidden) {
+        setError(error.message);
       }
-    } catch (error) { $('nju-error').textContent = error.message; }
-  });
-  $('nju-login').addEventListener('click', async () => {
+    }
+  }
+
+  function leavePage() {
+    generation++;
+    catalog = null;
+    preview = null;
+    busy = false;
+    committing = false;
     invalidate();
-    const result = await window.calender.njuOpen();
-    if (result.ok) showState(result.state); else $('nju-error').textContent = result.error;
+    window.calender.njuCancel();
+  }
+
+  window.calender.onNjuState(showState);
+  document.addEventListener('calender:page-changed', event => {
+    const { page, previous } = event.detail;
+    if (page === 'settings' && previous !== 'settings') enterPage();
+    else if (previous === 'settings' && page !== 'settings') leavePage();
   });
   $('nju-refresh').addEventListener('click', async () => {
+    const run = generation;
     invalidate(); busy = true; controls();
     try {
       const result = await window.calender.njuCatalog();
+      if (run !== generation || $('settings-page').hidden) return;
       if (!result.ok) throw new Error(result.error);
       showState(result.state);
-    } catch (error) { $('nju-status').textContent = '课表读取未完成，请检查登录状态后重试。'; $('nju-error').textContent = error.message; }
+    } catch (error) { if (run === generation && !$('settings-page').hidden) setError(error.message); }
     finally { busy = false; controls(); }
   });
   $('nju-semester').addEventListener('change', selectSemester);
   $('nju-options').addEventListener('input', invalidate);
   $('nju-form').addEventListener('submit', async event => {
     event.preventDefault();
+    const run = generation;
     invalidate(); busy = true; controls();
-    $('nju-status').textContent = '正在读取所选学期课表…';
+    setStatus('正在读取课表…');
     try {
       const periods = Array.from($('nju-periods').children).map(row => Array.from(row.querySelectorAll('input')).map(input => input.value.trim()));
       const result = await window.calender.njuPreview({
         semesterId: $('nju-semester').value, startDate: $('nju-start').value,
         periods, replace: $('nju-replace').checked,
       });
+      if (run !== generation || $('settings-page').hidden) return;
       if (!result.ok) throw new Error(result.error);
-      if (!$('nju-dialog').open) return;
       renderPreview(result);
-      $('nju-status').textContent = '请核对课程日期、时间和地点，再确认导入。';
-    } catch (error) { $('nju-status').textContent = '课表读取未完成，请检查登录状态后重试。'; $('nju-error').textContent = error.message; }
-    finally { busy = false; controls(); }
+      setStatus('');
+    } catch (error) {
+      if (run === generation && !$('settings-page').hidden) {
+        setError(error.message);
+      }
+    } finally { busy = false; controls(); }
   });
   $('nju-commit').addEventListener('click', async () => {
     if (!preview) return;
@@ -146,12 +202,16 @@
     try {
       const result = await window.calender.njuCommit(preview.token);
       if (!result.ok) throw new Error(result.error);
-      $('nju-dialog').close();
+      preview = null;
       document.dispatchEvent(new CustomEvent('calender:courses-imported', { detail: result }));
-    } catch (error) { preview = null; $('nju-error').textContent = error.message; }
+      document.dispatchEvent(new CustomEvent('calender:settings-done'));
+    } catch (error) { preview = null; setError(error.message); }
     finally { busy = committing = false; controls(); }
   });
-  $('nju-cancel').addEventListener('click', () => $('nju-dialog').close());
-  $('nju-dialog').addEventListener('cancel', event => { if (committing) event.preventDefault(); });
-  $('nju-dialog').addEventListener('close', () => { preview = null; window.calender.njuCancel(); });
+  $('nju-cancel').addEventListener('click', () => {
+    if (committing) return;
+    generation++;
+    window.calender.njuCancel();
+    restoreBaseline();
+  });
 })();

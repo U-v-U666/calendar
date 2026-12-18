@@ -78,12 +78,14 @@ test('course updates preserve importance, hand-edited notes, and manually create
   await store.mutate({ type: 'create', title: '自己的安排', date: '2026-08-25', allDay: true });
   await importBatch(store, convert().events);
   const first = (await store.read()).find(event => event.origin);
-  await store.mutate({ ...first, type: 'update', important: true, notes: '自己记下的内容' });
+  await store.mutate({ ...first, type: 'update', categoryId: 'sport', color: '#396633', important: true, notes: '自己记下的内容' });
   const changed = convert([{ ...course, JASMC: '新教室', SKJS: '教师乙' }]).events;
   const result = await importBatch(store, changed);
   assert.equal(result.counts.updated, 3);
   const updated = result.events.find(event => event.id === first.id);
   assert.equal(updated.important, true);
+  assert.equal(updated.categoryId, 'sport');
+  assert.equal(updated.color, '#396633');
   assert.equal(updated.notes, '自己记下的内容');
   assert.match(updated.location, /新教室/);
   assert.match(updated.origin.sourceNotes, /教师乙/);
