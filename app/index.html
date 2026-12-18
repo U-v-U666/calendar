@@ -6,7 +6,10 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Calender</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="calendar.js" defer></script>
+  <script src="calendar-scroll.js" defer></script>
   <script src="renderer.js" defer></script>
+  <script src="nju-import.js" defer></script>
 </head>
 <body>
   <div class="titlebar">
@@ -17,7 +20,41 @@
       <button data-window="close" aria-label="关闭" title="关闭"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
   </div>
-  <div class="app-shell">
+  <div class="workspace">
+  <nav class="app-nav" aria-label="主导航">
+    <button data-page="tasks" class="page-link" aria-label="任务" title="任务">
+      <span class="nav-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m7.5 12 3 3 6-6"/></svg></span>
+    </button>
+    <button data-page="calendar" class="page-link active" aria-label="日历" title="日历" aria-current="page">
+      <span class="nav-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4m8-4v4M3.5 10h17M8 14h1m6 0h1m-8 3h1m6 0h1"/></svg></span>
+    </button>
+  </nav>
+  <main id="calendar-page" class="calendar-page" aria-label="日历">
+    <div class="calendar-layout">
+      <section class="month-panel" aria-labelledby="month-title">
+        <header class="month-header">
+          <h1 id="month-title"></h1>
+          <div class="month-controls">
+            <button id="previous-month" class="month-arrow" aria-label="上个月" title="上个月"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+            <button id="go-today" class="today-button">今天</button>
+            <button id="next-month" class="month-arrow" aria-label="下个月" title="下个月"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
+            <button id="import-nju" class="secondary-button import-course-button">导入南大课表</button>
+          </div>
+        </header>
+        <div class="weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+        <div id="calendar-scroll" class="calendar-viewport">
+          <div id="calendar-days" class="calendar-days" role="grid" aria-label="月历"></div>
+        </div>
+      </section>
+      <section class="agenda-panel" aria-labelledby="agenda-title">
+        <header class="agenda-heading"><h2 id="agenda-title"></h2><button id="add-event" class="primary-button" disabled>添加日程</button></header>
+        <div id="events-load-error" class="error-banner" role="alert" hidden><span id="events-load-error-message"></span><button id="retry-events">重试</button></div>
+        <div id="event-list" class="event-list"></div>
+        <p id="events-empty" class="empty-state" hidden>暂无日程</p>
+      </section>
+    </div>
+  </main>
+  <div class="app-shell" id="tasks-page" hidden>
     <aside class="sidebar">
       <nav aria-label="任务视图">
         <button class="nav-item active" data-view="all" aria-current="page">全部任务</button>
@@ -57,6 +94,76 @@
       </div>
     </main>
   </div>
+  </div>
+  <dialog id="nju-dialog" aria-labelledby="nju-dialog-title">
+    <h2 id="nju-dialog-title">导入南大课表</h2>
+    <p id="nju-status" class="import-status" role="status">请在学校窗口登录后读取学期。</p>
+    <div class="import-login-actions">
+      <button type="button" id="nju-login" class="secondary-button">打开学校登录窗口</button>
+      <button type="button" id="nju-refresh" class="secondary-button">读取学期</button>
+      <span class="import-session-note">登录会话仅在本次运行中保留</span>
+    </div>
+    <form id="nju-form">
+      <fieldset id="nju-options" class="import-options" disabled>
+        <div class="import-fields">
+          <div><label class="field-label" for="nju-semester">学期</label><select id="nju-semester" class="text-field" required></select></div>
+          <div><label class="field-label" for="nju-start">第一教学周周一</label><input id="nju-start" type="date" class="text-field" min="1900-01-01" max="9999-12-31" required></div>
+        </div>
+        <details class="period-settings"><summary>核对上课节次时间</summary><div class="period-head"><span>节次</span><span>开始</span><span>结束</span></div><div id="nju-periods" class="period-list"></div></details>
+        <label class="import-replace"><input id="nju-replace" type="checkbox" checked>同步移除该学期已取消的课程</label>
+      </fieldset>
+      <button type="submit" id="nju-preview" class="primary-button" disabled>预览课程</button>
+    </form>
+    <p id="nju-error" class="form-error" role="alert"></p>
+    <section id="nju-preview-panel" class="import-preview" aria-label="课表导入预览" hidden>
+      <p id="nju-summary" class="import-summary"></p>
+      <p id="nju-counts" class="import-counts"></p>
+      <p id="nju-replace-note" class="import-counts" hidden>有未能识别的安排，本次保留原有课程。</p>
+      <details id="nju-warnings" class="import-warnings" hidden><summary id="nju-warning-title"></summary><ul id="nju-warning-list"></ul></details>
+      <div class="import-table-wrap"><table class="import-table"><thead><tr><th>日期</th><th>时间</th><th>课程</th><th>地点</th></tr></thead><tbody id="nju-preview-rows"></tbody></table></div>
+      <p id="nju-preview-limit" class="import-counts" hidden></p>
+      <p class="import-policy">更新课程的名称、时间和地点，保留重要标记及手动修改的备注。手动添加的日程不受影响。</p>
+    </section>
+    <div class="dialog-footer"><button type="button" id="nju-cancel" class="secondary-button">取消</button><button type="button" id="nju-commit" class="primary-button" disabled>确认导入</button></div>
+  </dialog>
+  <dialog id="event-dialog" aria-labelledby="event-dialog-title">
+    <form id="event-form">
+      <h2 id="event-dialog-title">新建日程</h2>
+      <label class="field-label" for="event-title">活动名称</label>
+      <input id="event-title" class="text-field" maxlength="200" required autocomplete="off">
+      <div class="event-date-row">
+        <div><label class="field-label" for="event-date">日期</label><input id="event-date" class="text-field" type="date" min="1900-01-01" max="9999-12-31" required></div>
+        <div class="event-flags">
+          <label class="all-day-field"><input id="event-all-day" type="checkbox">全天</label>
+          <label class="all-day-field"><input id="event-important" type="checkbox">重要</label>
+        </div>
+      </div>
+      <fieldset class="time-fields" id="event-time-fields">
+        <div>
+          <label class="field-label" for="event-start">开始时间</label>
+          <div class="time-input">
+            <input id="event-start" class="text-field" type="text" inputmode="numeric" placeholder="HH:mm" maxlength="8" autocomplete="off" spellcheck="false" required>
+            <button type="button" class="time-picker-button" data-time-picker="event-start" aria-label="选择开始时间" title="选择开始时间"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg></button>
+            <input id="event-start-picker" class="native-time-picker" type="time" step="60" tabindex="-1" aria-hidden="true">
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="event-end">结束时间</label>
+          <div class="time-input">
+            <input id="event-end" class="text-field" type="text" inputmode="numeric" placeholder="HH:mm" maxlength="8" autocomplete="off" spellcheck="false" required>
+            <button type="button" class="time-picker-button" data-time-picker="event-end" aria-label="选择结束时间" title="选择结束时间"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg></button>
+            <input id="event-end-picker" class="native-time-picker" type="time" step="60" tabindex="-1" aria-hidden="true">
+          </div>
+        </div>
+      </fieldset>
+      <label class="field-label" for="event-location">地点</label>
+      <input id="event-location" class="text-field" maxlength="300" autocomplete="off">
+      <label class="field-label" for="event-notes">备注</label>
+      <textarea id="event-notes" class="text-field" maxlength="3000" rows="3"></textarea>
+      <p id="event-form-error" class="form-error" role="alert"></p>
+      <div class="dialog-footer"><button id="cancel-event" type="button" class="secondary-button">取消</button><button id="save-event" type="submit" class="primary-button">添加</button></div>
+    </form>
+  </dialog>
   <dialog id="task-dialog" aria-labelledby="dialog-title">
     <form id="task-form">
       <h2 id="dialog-title">新建任务</h2>

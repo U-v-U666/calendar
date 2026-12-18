@@ -1,14 +1,15 @@
 {
   "name": "calender",
   "productName": "Calender",
-  "version": "0.1.0",
-  "description": "简单、安静的本地任务清单",
+  "version": "0.3.0",
+  "description": "简洁的本地日历、日程与任务清单",
   "main": "app/main.cjs",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.cjs",
     "test:ui": "node scripts/smoke-test.cjs",
+    "test:nju": "node scripts/nju-smoke-test.cjs",
     "build": "node scripts/build.cjs"
   },
   "devDependencies": {

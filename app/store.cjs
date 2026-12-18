@@ -1,20 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { setTimeout: delay } = require('node:timers/promises');
-
-// Windows file scanners can briefly hold the destination after a write.
-// Retry replacement without deleting or truncating the previous good file.
-async function replaceFile(source, destination) {
-  const waits = [25, 50, 100, 200, 400, 800];
-  for (let attempt = 0; ; attempt++) {
-    try { return await fs.rename(source, destination); }
-    catch (error) {
-      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= waits.length) throw error;
-      await delay(waits[attempt]);
-    }
-  }
-}
+const { writeJson } = require('./storage.cjs');
 
 function validateTitle(value) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 200) {
@@ -119,14 +106,7 @@ class TaskStore {
           default: throw new Error('无效的操作。');
         }
       }
-      await fs.mkdir(path.dirname(this.file), { recursive: true });
-      const temporary = `${this.file}.tmp`;
-      try {
-        await fs.writeFile(temporary, JSON.stringify({ version: 1, tasks }, null, 2), { encoding: 'utf8', flush: true });
-        await replaceFile(temporary, this.file);
-      } catch (error) {
-        throw new Error('保存失败，请确认应用文件夹可写后重试。已有任务已保留。', { cause: error });
-      }
+      await writeJson(this.file, { version: 1, tasks });
       this.tasks = tasks;
       return structuredClone(tasks);
     });

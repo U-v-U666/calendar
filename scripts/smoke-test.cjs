@@ -18,7 +18,8 @@ async function main() {
     const page = await app.firstWindow();
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => errors.push(error.message));
-    await page.locator('#quick-title:not([disabled])').waitFor();
+    await page.locator('#quick-title:not([disabled])').waitFor({ state: 'attached' });
+    await page.locator('#add-event:not([disabled])').waitFor();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive());
     return page;
   };
@@ -35,8 +36,249 @@ async function main() {
   try {
     let page = await launch();
     console.log('Launched desktop app.');
-    await page.locator('#empty-state').getByText('暂无任务').waitFor();
     await fs.mkdir(path.join(root, 'test-results'), { recursive: true });
+    const selectedDate = await page.locator('.calendar-day.selected').getAttribute('data-date');
+    await page.locator('#events-empty').getByText('暂无日程').waitFor();
+    assert.ok(await page.locator('.calendar-day').count() >= 42);
+    await screenshot(page, 'calendar-empty.png');
+    const viewport = page.locator('#calendar-scroll');
+    const agendaBeforeScroll = await page.locator('#agenda-title').innerText();
+    const monthBeforeScroll = await page.locator('#month-title').innerText();
+    const initialTop = await viewport.evaluate(element => element.scrollTop);
+    const rowHeight = await page.locator('.calendar-week').first().evaluate(element => element.getBoundingClientRect().height);
+    await viewport.hover();
+    await page.mouse.wheel(0, 18);
+    await page.waitForFunction(before => document.getElementById('calendar-scroll').scrollTop > before + 1, initialTop);
+    const smallMovement = await viewport.evaluate(element => element.scrollTop) - initialTop;
+    assert.ok(smallMovement > 0 && smallMovement < rowHeight, 'Precision scrolling should move within a week.');
+    const viewportHeight = await viewport.evaluate(element => element.clientHeight);
+    await page.mouse.wheel(0, viewportHeight * 1.5);
+    await page.waitForFunction(before => document.getElementById('month-title').textContent !== before, monthBeforeScroll);
+    assert.equal(await page.locator('#agenda-title').innerText(), agendaBeforeScroll);
+    const scrolledMonth = await page.locator('#month-title').innerText();
+    const calendarTop = await viewport.evaluate(element => element.scrollTop);
+    await page.locator('.agenda-panel').hover();
+    await page.mouse.wheel(0, 450);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await viewport.evaluate(element => element.scrollTop), calendarTop);
+    await viewport.hover();
+    await page.mouse.wheel(0, -viewportHeight * 1.5);
+    await page.waitForFunction(before => document.getElementById('month-title').textContent !== before, scrolledMonth);
+    for (let gesture = 0; gesture < 8; gesture++) {
+      await page.mouse.wheel(0, viewportHeight * 1.2);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+    const scrollAnchor = element => {
+      const rows = Array.from(element.querySelectorAll('.calendar-week'));
+      const height = rows[0].getBoundingClientRect().height;
+      const index = Math.floor(element.scrollTop / height);
+      return { week: rows[index].dataset.week, offset: element.scrollTop - index * height };
+    };
+    const anchorBeforeTrim = await viewport.evaluate(scrollAnchor);
+    await page.waitForFunction(() => document.querySelectorAll('.calendar-week').length <= 44);
+    const anchorAfterTrim = await viewport.evaluate(scrollAnchor);
+    assert.equal(anchorAfterTrim.week, anchorBeforeTrim.week);
+    assert.ok(Math.abs(anchorAfterTrim.offset - anchorBeforeTrim.offset) < 2, 'Pruning distant weeks should preserve the visible position.');
+    const renderedDates = await page.locator('.calendar-day').evaluateAll(buttons => buttons.map(button => button.dataset.date));
+    assert.equal(new Set(renderedDates).size, renderedDates.length);
+    assert.equal(await page.evaluate(days => days.every((date, index) => !index || window.CalenderDates.shiftDay(days[index - 1], 1) === date), renderedDates), true);
+    assert.equal(await page.locator('#agenda-title').innerText(), agendaBeforeScroll);
+    await screenshot(page, 'calendar-scroll-forward.png');
+    for (let gesture = 0; gesture < 8; gesture++) {
+      await page.mouse.wheel(0, -viewportHeight * 1.2);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
+    const reverseAnchor = await viewport.evaluate(scrollAnchor);
+    assert.ok(reverseAnchor.week < anchorAfterTrim.week, 'Reverse scrolling should load earlier weeks.');
+    await page.waitForFunction(() => document.querySelectorAll('.calendar-week').length <= 44);
+    const reverseAfterTrim = await viewport.evaluate(scrollAnchor);
+    assert.equal(reverseAfterTrim.week, reverseAnchor.week);
+    assert.ok(Math.abs(reverseAfterTrim.offset - reverseAnchor.offset) < 2);
+    const reverseDates = await page.locator('.calendar-day').evaluateAll(buttons => buttons.map(button => button.dataset.date));
+    assert.equal(new Set(reverseDates).size, reverseDates.length);
+    assert.equal(await page.evaluate(days => days.every((date, index) => !index || window.CalenderDates.shiftDay(days[index - 1], 1) === date), reverseDates), true);
+    const visibleDate = await viewport.evaluate(element => {
+      const rows = Array.from(element.querySelectorAll('.calendar-week'));
+      const height = rows[0].getBoundingClientRect().height;
+      return rows[Math.ceil(element.scrollTop / height) + 1].querySelector('[data-date]').dataset.date;
+    });
+    await page.locator(`[data-date="${visibleDate}"]`).click();
+    assert.equal(await page.locator('.calendar-day.selected').getAttribute('data-date'), visibleDate);
+    await screenshot(page, 'calendar-scroll.png');
+    for (const [boundary, delta, monthLabel] of [
+      ['1900-01-01', -2000, '1900年1月'], ['9999-12-31', 2000, '9999年12月'],
+    ]) {
+      await page.evaluate(date => selectDate(date, false, 'month'), boundary);
+      await viewport.hover();
+      await page.mouse.wheel(0, delta);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.locator('#month-title').innerText(), monthLabel);
+      assert.equal(await page.locator('.calendar-day').evaluateAll(buttons => buttons.every(button => button.dataset.date >= '1900-01-01' && button.dataset.date <= '9999-12-31')), true);
+    }
+    await page.locator('#go-today').click();
+    assert.equal(await page.locator('.calendar-day.selected').getAttribute('data-date'), selectedDate);
+    const todayStyle = await page.locator('.calendar-day.selected.is-today').evaluate(element => ({
+      cell: getComputedStyle(element).backgroundColor,
+      number: getComputedStyle(element.querySelector('.day-number')).backgroundColor,
+      weight: getComputedStyle(element.querySelector('.day-number')).fontWeight,
+    }));
+    assert.deepEqual(todayStyle, { cell: 'rgb(174, 217, 185)', number: 'rgba(0, 0, 0, 0)', weight: '600' });
+    await page.locator('#add-event').click();
+    assert.equal(await page.locator('#event-date').inputValue(), selectedDate);
+    assert.equal((await page.locator('#event-dialog').innerText()).includes('可选'), false);
+    await page.evaluate(() => {
+      window.pickerCalls = [];
+      const showPicker = HTMLInputElement.prototype.showPicker;
+      HTMLInputElement.prototype.showPicker = function () {
+        const result = showPicker.call(this);
+        window.pickerCalls.push(this.id);
+        return result;
+      };
+    });
+    await page.locator('[data-time-picker="event-start"]').click();
+    assert.deepEqual(await page.evaluate(() => window.pickerCalls), ['event-start-picker']);
+    await page.keyboard.press('Escape');
+    await page.locator('#event-start-picker').fill('13:45');
+    assert.equal(await page.locator('#event-start').inputValue(), '13:45');
+    await page.locator('[data-time-picker="event-end"]').click();
+    assert.deepEqual(await page.evaluate(() => window.pickerCalls), ['event-start-picker', 'event-end-picker']);
+    await page.keyboard.press('Escape');
+    await page.locator('#event-end-picker').fill('15:15');
+    assert.equal(await page.locator('#event-end').inputValue(), '15:15');
+    await page.locator('#event-title').fill('项目讨论');
+    await page.locator('#event-important').check();
+    await page.locator('#event-location').fill('会议室 A');
+    await page.locator('#event-start').fill('25:00');
+    await page.locator('#save-event').click();
+    await page.locator('#event-form-error').getByText('开始时间格式不正确，请输入 09:30 或 0930。').waitFor();
+    assert.equal(await page.locator('.event-row').count(), 0);
+    await page.locator('#event-start').fill('');
+    await page.locator('#event-start').pressSequentially('1400');
+    await page.locator('#event-end').fill('13:00');
+    assert.equal(await page.locator('#event-start').inputValue(), '14:00');
+    await page.locator('#save-event').click();
+    await page.locator('#event-form-error').getByText('结束时间必须晚于开始时间。').waitFor();
+    assert.equal(await page.locator('.event-row').count(), 0);
+    await page.locator('#event-end').fill('15:00');
+    await page.locator('#event-notes').fill('带上设计草稿\n确认下一步安排');
+    await screenshot(page, 'time-input.png');
+    await page.locator('#save-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    await page.locator('.event-title').getByText('项目讨论').waitFor();
+    assert.equal(await page.locator('.event-notes').innerText(), '带上设计草稿\n确认下一步安排');
+    await page.locator('#add-event').click();
+    await page.locator('#event-title').fill('家庭聚会');
+    await page.locator('#event-start').fill('08:30');
+    await page.locator('#event-all-day').check();
+    assert.equal(await page.locator('#event-time-fields').isVisible(), false);
+    assert.equal(await page.locator('#event-start').isDisabled(), true);
+    await page.locator('#event-all-day').uncheck();
+    assert.equal(await page.locator('#event-start').inputValue(), '08:30');
+    await page.locator('#event-all-day').check();
+    await page.locator('#save-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.event-title').first().innerText(), '家庭聚会');
+    assert.equal(await page.locator('.event-row').first().locator('.event-time').innerText(), '全天');
+    assert.equal(await page.locator('.event-row').first().locator('.event-notes').count(), 0);
+    const selectedDay = page.locator('.calendar-day.selected');
+    const occupiedSlots = selectedDay.locator('.day-slot.has-event');
+    assert.equal(await selectedDay.locator('.day-slot').count(), 8);
+    assert.equal(await occupiedSlots.count(), 1);
+    assert.equal(await occupiedSlots.first().getAttribute('class'), 'day-slot has-event kind-important');
+    assert.equal(await occupiedSlots.first().getAttribute('title'), '14:00–16:00 · 重要：项目讨论');
+    assert.equal(await selectedDay.locator('.day-slot:not(.has-event)').first().evaluate(element => {
+      const content = getComputedStyle(element, '::after').content;
+      return content === 'none' || content === 'normal';
+    }), true);
+    assert.equal(await selectedDay.locator('.day-allday').isVisible(), true);
+    assert.equal(await selectedDay.locator('.day-allday').getAttribute('title'), '全天：家庭聚会');
+    await screenshot(page, 'calendar-details.png');
+
+    const extraTitles = ['整理资料', '准备报告', '确认设计', '晚间阅读', '重要评审'];
+    for (const title of extraTitles) {
+      await page.locator('#add-event').click();
+      await page.locator('#event-title').fill(title);
+      if (title === '重要评审') {
+        await page.locator('#event-important').check();
+        await page.locator('#event-start').fill('20:00');
+        await page.locator('#event-end').fill('21:00');
+      }
+      await page.locator('#save-event').click();
+      await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    }
+    assert.equal(await occupiedSlots.count(), 3);
+    assert.deepEqual(
+      await occupiedSlots.evaluateAll(nodes => nodes.map(node => node.getAttribute('class'))),
+      ['day-slot has-event kind-personal', 'day-slot has-event kind-important', 'day-slot has-event kind-important'],
+    );
+    assert.equal(await occupiedSlots.nth(0).getAttribute('title'),
+      '08:00–10:00 · 个人日程：整理资料 / 个人日程：准备报告 / 个人日程：确认设计 / 个人日程：晚间阅读');
+    assert.equal(await occupiedSlots.nth(1).getAttribute('title'), '14:00–16:00 · 重要：项目讨论');
+    assert.equal(await occupiedSlots.nth(2).getAttribute('title'), '20:00–22:00 · 重要：重要评审');
+    assert.equal(await occupiedSlots.nth(0).evaluate(slot => getComputedStyle(slot, '::after').borderTopColor), 'rgb(43, 81, 56)');
+    assert.equal(await occupiedSlots.nth(1).evaluate(slot => getComputedStyle(slot, '::after').backgroundColor), 'rgb(43, 81, 56)');
+    const dotsInsideCells = () => page.locator('.calendar-day').evaluateAll(days => days.every(day => {
+      const box = day.getBoundingClientRect();
+      return Array.from(day.querySelectorAll('.day-slot')).every(slot => {
+        const mark = slot.getBoundingClientRect();
+        return mark.left >= box.left - 0.5 && mark.right <= box.right + 0.5 && mark.bottom <= box.bottom + 0.5;
+      });
+    }));
+    assert.equal(await dotsInsideCells(), true, 'Time-slot dots must stay inside every day cell.');
+    assert.ok(await page.locator('.event-title').first().evaluate(element => parseFloat(getComputedStyle(element).fontSize)) >= 16);
+    assert.ok((await page.locator('.event-row').filter({ hasText: '家庭聚会' }).boundingBox()).height < 62);
+    await screenshot(page, 'calendar-preview.png');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(850, 640));
+    await page.locator('.calendar-day.selected').waitFor();
+    assert.equal(await dotsInsideCells(), true, 'Time-slot dots must stay inside every day cell in the compact window.');
+    await screenshot(page, 'calendar-preview-compact.png');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1180, 820));
+    for (const title of extraTitles) {
+      const extra = page.locator('.event-row').filter({ has: page.locator('.event-title').getByText(title, { exact: true }) });
+      await extra.hover();
+      await extra.locator('.event-delete').click();
+      await extra.waitFor({ state: 'detached' });
+    }
+    assert.equal(await page.locator('.event-row').count(), 2);
+
+    await page.locator('.event-row').filter({ hasText: '项目讨论' }).locator('.event-content').click();
+    assert.equal(await page.locator('#event-important').isChecked(), true);
+    await page.locator('#event-notes').fill('');
+    await page.locator('#save-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.event-notes').count(), 0);
+    const otherDate = await page.evaluate(date => window.CalenderDates.shiftDay(date, 1), selectedDate);
+    await page.locator('.event-row').filter({ hasText: '项目讨论' }).locator('.event-content').click();
+    await page.locator('#event-date').fill(otherDate);
+    await page.locator('#save-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.calendar-day.selected').getAttribute('data-date'), otherDate);
+    assert.equal(await page.locator('.event-row').count(), 1);
+    await page.locator('.event-content').click();
+    await page.locator('#event-date').fill(selectedDate);
+    await page.locator('#save-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    await page.locator('#next-month').click();
+    await page.locator('#events-empty').getByText('暂无日程').waitFor();
+    await page.locator('#go-today').click();
+    assert.equal(await page.locator('.event-row').count(), 2);
+    await page.locator('.calendar-day.selected').focus();
+    await page.keyboard.press('ArrowRight');
+    assert.notEqual(await page.locator('.calendar-day.selected').getAttribute('data-date'), selectedDate);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await page.locator('.calendar-day.selected').getAttribute('data-date'), selectedDate);
+    const gathering = page.locator('.event-row').filter({ hasText: '家庭聚会' });
+    await gathering.hover();
+    await gathering.locator('.event-delete').click();
+    await page.locator('#undo-delete').waitFor();
+    assert.equal(await page.locator('.event-row').count(), 1);
+    await page.locator('#undo-delete').click();
+    await page.locator('.event-title').getByText('家庭聚会').waitFor();
+    await screenshot(page, 'calendar-events.png');
+
+    await page.locator('[data-page="tasks"]').click();
+    await page.locator('#empty-state').getByText('暂无任务').waitFor();
     await screenshot(page, 'empty.png');
 
     await page.locator('#quick-title').fill('整理本周的工作计划');
@@ -97,6 +339,14 @@ async function main() {
     assert.equal(await page.locator('.task-list img').count(), 0);
     await app.close();
     page = await launch();
+    assert.equal(await page.locator('.event-row').count(), 2);
+    await page.locator('.event-title').getByText('项目讨论').waitFor();
+    assert.equal(await page.locator('.event-row.important').count(), 1);
+    assert.equal(await page.locator('.event-notes').count(), 0);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(850, 640));
+    await screenshot(page, 'calendar-compact.png');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page.locator('[data-page="tasks"]').click();
     assert.equal(await page.locator('.task-row').count(), 4);
     await page.locator('.task-title').getByText('读书 20 分钟，留一点时间给自己').waitFor();
     assert.equal(await page.locator('.starred').count(), 1);
@@ -104,7 +354,7 @@ async function main() {
     await screenshot(page, 'compact.png');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     assert.deepEqual(errors, []);
-    console.log('PASS: create, edit, today/important filters, search, completion/restore, delete/undo, safe text, restart persistence, compact layout.');
+    console.log('PASS: continuous wheel/precision scrolling, month/year transitions, date limits, daily events, time input, edit/delete/undo, tasks, restart persistence, compact layout.');
   } finally {
     if (app) await app.close().catch(() => {});
   }

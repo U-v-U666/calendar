@@ -1,8 +1,10 @@
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, session } = require('electron');
 const path = require('node:path');
 const { mkdirSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { TaskStore } = require('./store.cjs');
+const { EventStore } = require('./event-store.cjs');
+const { NjuImporter } = require('./nju-importer.cjs');
 
 const dataDirectory = process.env.CALENDER_DATA_DIR || (app.isPackaged
   ? path.join(path.dirname(process.execPath), 'data')
@@ -11,8 +13,10 @@ mkdirSync(dataDirectory, { recursive: true });
 app.setPath('userData', dataDirectory);
 app.setName('Calender');
 const store = new TaskStore(dataDirectory);
+const eventStore = new EventStore(dataDirectory);
 const page = path.join(__dirname, 'index.html');
 let mainWindow;
+let njuImporter;
 
 function trusted(event) {
   if (!mainWindow || event.sender !== mainWindow.webContents ||
@@ -26,7 +30,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180, height: 820, minWidth: 850, minHeight: 640,
     title: 'Calender', frame: false, show: false,
-    backgroundColor: '#fbfaf8',
+    backgroundColor: '#fbfdfb',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -35,6 +39,11 @@ function createWindow() {
     },
   });
   mainWindow.loadFile(page);
+  njuImporter = new NjuImporter({
+    BrowserWindow, session, parent: mainWindow, eventStore,
+    notify: state => { if (!mainWindow.isDestroyed()) mainWindow.webContents.send('nju:state', state); },
+  });
+  mainWindow.on('closed', () => njuImporter.dispose());
   mainWindow.once('ready-to-show', () => {
     if (process.env.CALENDER_TEST_MODE !== '1') mainWindow.show();
   });
@@ -42,7 +51,7 @@ function createWindow() {
   mainWindow.on('close', event => {
     if (readyToClose) return;
     event.preventDefault();
-    store.queue.finally(() => {
+    Promise.all([store.queue, eventStore.queue]).finally(() => {
       readyToClose = true;
       mainWindow.close();
     });
@@ -75,6 +84,28 @@ if (!app.requestSingleInstanceLock()) {
       try { return { ok: true, tasks: await store.mutate(command) }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
+    ipcMain.handle('events:read', async event => {
+      trusted(event);
+      try { return { ok: true, events: await eventStore.read() }; }
+      catch (error) { return { ok: false, error: error.message }; }
+    });
+    ipcMain.handle('events:mutate', async (event, command) => {
+      trusted(event);
+      try { return { ok: true, events: await eventStore.mutate(command) }; }
+      catch (error) { return { ok: false, error: error.message }; }
+    });
+    const njuHandler = (name, action) => ipcMain.handle(name, async (event, ...args) => {
+      trusted(event);
+      try { return { ok: true, ...await action(...args) }; }
+      catch (error) { return { ok: false, error: error.message }; }
+    });
+    njuHandler('nju:open', () => ({ state: njuImporter.open() }));
+    njuHandler('nju:status', () => ({ state: njuImporter.publicState() }));
+    njuHandler('nju:catalog', async () => ({ state: await njuImporter.readSemesters() }));
+    njuHandler('nju:preview', options => njuImporter.makePreview(options));
+    njuHandler('nju:commit', token => njuImporter.commit(token));
+    njuHandler('nju:undo', token => eventStore.undoCourseImport(token));
+    njuHandler('nju:cancel', () => { njuImporter.cancel(); return {}; });
     ipcMain.on('window:control', (event, action) => {
       trusted(event);
       if (action === 'minimize') mainWindow.minimize();

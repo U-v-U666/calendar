@@ -31,7 +31,7 @@ for (let y = 0; y < size; y++) {
       const cy = Math.max(65, Math.min(191, py));
       if (Math.hypot(px - cx, py - cy) > 48) continue;
       const check = Math.min(distance(px, py, 70, 130, 110, 166), distance(px, py, 110, 166, 186, 87)) < 11;
-      r += check ? 255 : 124; g += check ? 255 : 105; b += check ? 255 : 198; alpha++;
+      r += check ? 43 : 174; g += check ? 81 : 217; b += check ? 56 : 185; alpha++;
     }
     const offset = y * (size * 4 + 1) + 1 + x * 4;
     if (alpha) {
