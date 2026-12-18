@@ -40,6 +40,14 @@ async function main() {
     const selectedDate = await page.locator('.calendar-day.selected').getAttribute('data-date');
     await page.locator('#events-empty').getByText('暂无日程').waitFor();
     assert.ok(await page.locator('.calendar-day').count() >= 42);
+    const selectionStyles = await page.evaluate(() => ({
+      body: getComputedStyle(document.body).userSelect,
+      titlebar: getComputedStyle(document.querySelector('.titlebar-name')).userSelect,
+      input: getComputedStyle(document.getElementById('event-title')).userSelect,
+      textarea: getComputedStyle(document.getElementById('event-notes')).userSelect,
+      select: getComputedStyle(document.getElementById('sort')).userSelect,
+    }));
+    assert.deepEqual(selectionStyles, { body: 'none', titlebar: 'none', input: 'text', textarea: 'text', select: 'text' });
     await screenshot(page, 'calendar-empty.png');
     const viewport = page.locator('#calendar-scroll');
     const agendaBeforeScroll = await page.locator('#agenda-title').innerText();
@@ -126,6 +134,7 @@ async function main() {
     await page.locator('#add-event').click();
     assert.equal(await page.locator('#event-date').inputValue(), selectedDate);
     assert.equal((await page.locator('#event-dialog').innerText()).includes('可选'), false);
+    assert.equal(await page.locator('#delete-event').isVisible(), false);
     await page.evaluate(() => {
       window.pickerCalls = [];
       const showPicker = HTMLInputElement.prototype.showPicker;
@@ -193,6 +202,30 @@ async function main() {
     assert.equal(await selectedDay.locator('.day-allday').isVisible(), true);
     assert.equal(await selectedDay.locator('.day-allday').getAttribute('title'), '全天：家庭聚会');
     await screenshot(page, 'calendar-details.png');
+    assert.equal(await page.locator('.event-delete').count(), 0);
+    assert.equal(await page.locator('.event-row .event-edit').count(), 2);
+    assert.equal(await page.locator('.event-row').filter({ hasText: '家庭聚会' }).locator('.event-edit').getAttribute('aria-label'), '编辑日程：家庭聚会');
+    await page.locator('.event-title').getByText('项目讨论').click();
+    assert.equal(await page.locator('#event-dialog').evaluate(dialog => dialog.open), false);
+    await page.locator('.event-content').filter({ hasText: '家庭聚会' }).click();
+    assert.equal(await page.locator('#event-dialog').evaluate(dialog => dialog.open), false);
+    const discussionRow = page.locator('.event-row').filter({ hasText: '项目讨论' });
+    const discussionEdit = discussionRow.locator('.event-edit');
+    await page.mouse.move(5, 5);
+    await page.waitForFunction(el => getComputedStyle(el).opacity === '0', await discussionEdit.elementHandle());
+    assert.equal(await discussionEdit.evaluate(el => getComputedStyle(el).opacity), '0');
+    await discussionRow.hover();
+    await page.waitForFunction(el => getComputedStyle(el).opacity === '1', await discussionEdit.elementHandle());
+    assert.equal(await discussionEdit.evaluate(el => getComputedStyle(el).opacity), '1');
+    await screenshot(page, 'event-row-hover.png');
+    await page.mouse.move(5, 5);
+    await page.waitForFunction(el => getComputedStyle(el).opacity === '0', await discussionEdit.elementHandle());
+    const titleBox = await discussionRow.locator('.event-title').boundingBox();
+    await page.mouse.move(titleBox.x + 2, titleBox.y + titleBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(titleBox.x + titleBox.width - 2, titleBox.y + titleBox.height / 2, { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), '');
 
     const extraTitles = ['整理资料', '准备报告', '确认设计', '晚间阅读', '重要评审'];
     for (const title of extraTitles) {
@@ -236,26 +269,39 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1180, 820));
     for (const title of extraTitles) {
       const extra = page.locator('.event-row').filter({ has: page.locator('.event-title').getByText(title, { exact: true }) });
-      await extra.hover();
-      await extra.locator('.event-delete').click();
+      await extra.locator('.event-edit').click();
+      await page.locator('#event-dialog').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#delete-event').getAttribute('aria-label'), `删除日程：${title}`);
+      assert.equal(await page.locator('#delete-event').isVisible(), true);
+      await page.locator('#delete-event').click();
+      await page.locator('#event-dialog').waitFor({ state: 'hidden' });
       await extra.waitFor({ state: 'detached' });
     }
     assert.equal(await page.locator('.event-row').count(), 2);
 
-    await page.locator('.event-row').filter({ hasText: '项目讨论' }).locator('.event-content').click();
+    const discussion = page.locator('.event-row').filter({ hasText: '项目讨论' });
+    await discussion.locator('.event-edit').click();
+    await page.locator('#event-dialog').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#delete-event').isVisible(), true);
     assert.equal(await page.locator('#event-important').isChecked(), true);
+    const titleInputBox = await page.locator('#event-title').boundingBox();
+    await page.mouse.move(titleInputBox.x + 14, titleInputBox.y + titleInputBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(titleInputBox.x + titleInputBox.width - 10, titleInputBox.y + titleInputBox.height / 2, { steps: 5 });
+    await page.mouse.up();
+    assert.ok(await page.locator('#event-title').evaluate(input => input.selectionEnd > input.selectionStart), 'Input text should remain selectable.');
     await page.locator('#event-notes').fill('');
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.event-notes').count(), 0);
     const otherDate = await page.evaluate(date => window.CalenderDates.shiftDay(date, 1), selectedDate);
-    await page.locator('.event-row').filter({ hasText: '项目讨论' }).locator('.event-content').click();
+    await page.locator('.event-row').filter({ hasText: '项目讨论' }).locator('.event-edit').click();
     await page.locator('#event-date').fill(otherDate);
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.calendar-day.selected').getAttribute('data-date'), otherDate);
     assert.equal(await page.locator('.event-row').count(), 1);
-    await page.locator('.event-content').click();
+    await page.locator('.event-edit').click();
     await page.locator('#event-date').fill(selectedDate);
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
@@ -269,8 +315,13 @@ async function main() {
     await page.keyboard.press('ArrowLeft');
     assert.equal(await page.locator('.calendar-day.selected').getAttribute('data-date'), selectedDate);
     const gathering = page.locator('.event-row').filter({ hasText: '家庭聚会' });
-    await gathering.hover();
-    await gathering.locator('.event-delete').click();
+    await gathering.locator('.event-edit').click();
+    await page.locator('#event-dialog').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#delete-event').getAttribute('aria-label'), '删除日程：家庭聚会');
+    assert.equal(await page.locator('#delete-event').evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+    await screenshot(page, 'event-edit-dialog.png');
+    await page.locator('#delete-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
     await page.locator('#undo-delete').waitFor();
     assert.equal(await page.locator('.event-row').count(), 1);
     await page.locator('#undo-delete').click();

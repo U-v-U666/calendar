@@ -93,8 +93,9 @@ async function main() {
     await importedRow.locator('.event-extra summary').click();
     assert.equal(await importedRow.locator('.event-notes').isVisible(), true);
     assert.match(await importedRow.locator('.event-notes').innerText(), /教师甲/);
-    await importedRow.locator('.event-content').click();
+    await importedRow.locator('.event-edit').click();
     assert.equal(await page.locator('#event-notes').inputValue(), imported.notes);
+    assert.equal(await page.locator('#delete-event').isVisible(), true);
     await page.locator('#cancel-event').click();
     await page.evaluate(async event => window.calender.mutateEvent({ ...event, type: 'update', important: true, notes: '自己补充的备注' }), imported);
 

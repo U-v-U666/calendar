@@ -3,6 +3,7 @@
 const paths = {
   star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
+  edit: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name] || ''}</svg>`;
 const $ = id => document.getElementById(id);
@@ -215,11 +216,10 @@ function renderEvent(event) {
   const row = document.createElement('article');
   row.className = 'event-row'; row.dataset.id = event.id;
   row.classList.toggle('important', event.important);
-  row.innerHTML = '<span class="event-time"></span><div class="event-body"><button class="event-content" data-event-action="edit"><span class="event-title"></span></button></div><button class="event-delete" data-event-action="delete">删除</button>';
+  row.innerHTML = `<span class="event-time"></span><div class="event-body"><div class="event-content"><span class="event-title"></span></div></div><button class="event-edit" data-event-action="edit" title="编辑日程">${icon('edit')}</button>`;
   row.querySelector('.event-time').textContent = event.allDay ? '全天' : `${event.startTime}–${event.endTime}`;
   row.querySelector('.event-title').textContent = event.title;
   const content = row.querySelector('.event-content');
-  content.setAttribute('aria-label', `编辑${event.important ? '重要' : ''}日程：${event.title}`);
   const foldCourseNotes = event.origin?.kind === 'nju' && event.notes === event.origin.sourceNotes;
   for (const [field, className] of [['location', 'event-location'], ['notes', 'event-notes']]) {
     if (!event[field]) continue;
@@ -235,7 +235,7 @@ function renderEvent(event) {
       row.querySelector('.event-body').append(extra);
     } else content.append(detail);
   }
-  row.querySelector('.event-delete').setAttribute('aria-label', `删除日程：${event.title}`);
+  row.querySelector('.event-edit').setAttribute('aria-label', `编辑日程：${event.title}`);
   return row;
 }
 
@@ -299,6 +299,11 @@ function openEventDialog(event = null) {
   $('event-form').reset();
   $('event-dialog-title').textContent = event ? '编辑日程' : '新建日程';
   $('save-event').textContent = event ? '保存' : '添加';
+  $('save-event').disabled = false;
+  $('cancel-event').disabled = false;
+  $('delete-event').hidden = !event;
+  $('delete-event').disabled = false;
+  $('delete-event').setAttribute('aria-label', event ? `删除日程：${event.title}` : '删除日程');
   $('event-title').value = event?.title || '';
   $('event-date').value = event?.date || calendar.date;
   $('event-location').value = event?.location || '';
@@ -561,22 +566,35 @@ $('event-form').addEventListener('submit', async event => {
   } catch (error) { $('event-form-error').textContent = error.message; }
   finally { $('save-event').disabled = false; $('cancel-event').disabled = false; }
 });
+$('delete-event').addEventListener('click', async () => {
+  if (!editingEventId) return;
+  const index = calendar.events.findIndex(item => item.id === editingEventId);
+  const item = calendar.events[index];
+  if (!item) return;
+  $('delete-event').disabled = true;
+  $('cancel-event').disabled = true;
+  $('save-event').disabled = true;
+  $('event-form-error').textContent = '';
+  try {
+    await mutateEvent({ type: 'delete', id: editingEventId });
+    $('event-dialog').close();
+    toast('已删除', { kind: 'event', event: item, index });
+  } catch (error) {
+    $('event-form-error').textContent = error.message;
+    $('delete-event').disabled = false;
+    $('cancel-event').disabled = false;
+    $('save-event').disabled = false;
+  }
+});
 $('event-dialog').addEventListener('cancel', event => {
   if ($('save-event').disabled) event.preventDefault();
 });
-$('event-list').addEventListener('click', async event => {
-  const button = event.target.closest('[data-event-action]');
+$('event-list').addEventListener('click', event => {
+  const button = event.target.closest('[data-event-action="edit"]');
   if (!button) return;
   const id = button.closest('.event-row').dataset.id;
-  const index = calendar.events.findIndex(item => item.id === id);
-  const item = calendar.events[index];
-  if (!item) return;
-  if (button.dataset.eventAction === 'edit') { openEventDialog(item); return; }
-  button.disabled = true;
-  try {
-    await mutateEvent({ type: 'delete', id });
-    toast('已删除', { kind: 'event', event: item, index });
-  } catch (error) { toast(error.message); button.disabled = false; }
+  const item = calendar.events.find(entry => entry.id === id);
+  if (item) openEventDialog(item);
 });
 document.addEventListener('keydown', event => {
   const dialogOpen = $('task-dialog').open || $('event-dialog').open || $('nju-dialog').open;
