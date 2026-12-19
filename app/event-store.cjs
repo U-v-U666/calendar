@@ -4,6 +4,7 @@ const { randomUUID, createHash } = require('node:crypto');
 const { validateDate } = require('./store.cjs');
 const { writeJson } = require('./storage.cjs');
 const { categoryId } = require('./calendar.js');
+const { validateColor: color, validateCategories, saveCategory } = require('./categories.cjs');
 
 const defaults = [
   { id: 'personal', name: '个人', color: '#39999d' },
@@ -12,25 +13,6 @@ const defaults = [
   { id: 'sport', name: '运动', color: '#519c72' },
   { id: 'activity', name: '活动', color: '#d78141' },
 ];
-
-function color(value) {
-  if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error('请选择有效的颜色。');
-  return value.toLowerCase();
-}
-
-function validateCategories(items) {
-  const ids = new Set(), names = new Set();
-  const categories = items.map(item => {
-    const name = text(item.name, 24, '种类名称', true);
-    if (typeof item.id !== 'string' || !item.id || ids.has(item.id)) throw new Error('种类编号无效。');
-    if (names.has(name)) throw new Error('已有同名种类，请换一个名称。');
-    ids.add(item.id);
-    names.add(name);
-    return { id: item.id, name, color: color(item.color) };
-  });
-  if (!ids.size) throw new Error('至少保留一个种类。');
-  return categories;
-}
 
 function text(value, maximum, label, required = false) {
   if (value == null && !required) return '';
@@ -220,15 +202,7 @@ class EventStore {
       if (!command || typeof command.type !== 'string') throw new Error('无效的操作。');
       let categories = this.categories;
       if (command.type === 'saveCategory') {
-        const category = { id: command.id ?? randomUUID(), name: command.name, color: command.color };
-        categories = [...categories];
-        if (command.id == null) categories.push(category);
-        else {
-          const index = categories.findIndex(item => item.id === command.id);
-          if (index < 0) throw new Error('种类不存在。');
-          categories[index] = category;
-        }
-        categories = validateCategories(categories);
+        categories = saveCategory(categories, command);
       } else if (command.type === 'deleteCategory') {
         categories = categories.filter(item => item.id !== command.id);
         if (categories.length === this.categories.length) throw new Error('种类不存在。');

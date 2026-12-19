@@ -76,12 +76,12 @@ if (!app.requestSingleInstanceLock()) {
     Menu.setApplicationMenu(null);
     ipcMain.handle('tasks:read', async event => {
       trusted(event);
-      try { return { ok: true, tasks: await store.read() }; }
+      try { return { ok: true, tasks: await store.read(), categories: store.categories }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('tasks:mutate', async (event, command) => {
       trusted(event);
-      try { return { ok: true, tasks: await store.mutate(command) }; }
+      try { return { ok: true, tasks: await store.mutate(command), categories: store.categories }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('events:read', async event => {

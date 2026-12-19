@@ -136,6 +136,74 @@
     return Array.from({ length: 7 }, (_, index) => shiftDay(monday, index));
   }
 
+  function shiftYear(date, offset) {
+    const [year, month, day] = date.split('-').map(Number);
+    const targetYear = year + offset;
+    if (targetYear < 1900 || targetYear > 9999) return null;
+    const lastDay = new Date(targetYear, month, 0).getDate();
+    return `${String(targetYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(Math.min(day, lastDay)).padStart(2, '0')}`;
+  }
+
+  // 年度视图按自然月分组，每周从周一开始；月初月尾用 null 补齐整周。
+  function yearMonths(year) {
+    return Array.from({ length: 12 }, (_, index) => {
+      const month = index + 1;
+      const offset = (new Date(year, month - 1, 1).getDay() + 6) % 7;
+      const total = new Date(year, month, 0).getDate();
+      const cells = Array.from({ length: offset }, () => null);
+      for (let day = 1; day <= total; day++) {
+        cells.push({ date: dateKey(new Date(year, month - 1, day)), day });
+      }
+      while (cells.length % 7) cells.push(null);
+      return { month, key: `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`, cells };
+    });
+  }
+
+  const COVERAGE_TOTAL_MINUTES = (DAY_END_HOUR - DAY_START_HOUR) * 60; // 16 小时 = 100%
+  const COVERAGE_EMPTY_RGB = [255, 255, 255];
+  const COVERAGE_FULL_RGB = [30, 98, 73];
+
+  // 汇总某天所有日程的全天时长，重叠区间只计一次；占 16 小时的比例最高为 100%。
+  function dayCoverage(events) {
+    const spans = [];
+    for (const event of events || []) {
+      if (!event || event.allDay) continue;
+      const start = parseTime(event.startTime), end = parseTime(event.endTime);
+      if (start === null || end === null || end <= start) continue;
+      spans.push([start, end]);
+    }
+    spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let minutes = 0, cursor = -1;
+    for (const [from, to] of spans) {
+      if (from >= cursor) { minutes += to - from; cursor = to; }
+      else if (to > cursor) { minutes += to - cursor; cursor = to; }
+    }
+    return { minutes, ratio: Math.min(1, minutes / COVERAGE_TOTAL_MINUTES) };
+  }
+
+  function relativeLuminance([r, g, b]) {
+    const channel = value => {
+      const normalized = value / 255;
+      return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  }
+
+  // 占用比例 0–1 线性映射为无填充到深绿；颜色足够深时改用白字保证可读。
+  function coverageShade(ratio) {
+    const t = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+    const rgb = COVERAGE_EMPTY_RGB.map((value, index) => Math.round(value + (COVERAGE_FULL_RGB[index] - value) * t));
+    const luminance = relativeLuminance(rgb);
+    const inverse = 1.05 / (luminance + 0.05) >= (luminance + 0.05) / (relativeLuminance([41, 50, 56]) + 0.05);
+    return {
+      ratio: t,
+      mix: Math.round(t * 10000) / 100,
+      rgb,
+      hex: `#${rgb.map(value => value.toString(16).padStart(2, '0')).join('')}`,
+      inverse,
+    };
+  }
+
   function layoutWeekEvents(events, minimumMinutes = 0) {
     const minimum = Math.max(0, Math.min(1440, minimumMinutes));
     const items = events.filter(event => !event.allDay).map(event => {
@@ -162,5 +230,9 @@
     return items;
   }
 
-  return { dateKey, monthGrid, shiftMonth, shiftDay, startOfWeek, isoWeekNumber, categoryId, sortEvents, eventKind, daySlots, weekDays, layoutWeekEvents, DAY_SLOTS };
+  return {
+    dateKey, monthGrid, shiftMonth, shiftDay, shiftYear, startOfWeek, isoWeekNumber, categoryId,
+    sortEvents, eventKind, daySlots, weekDays, layoutWeekEvents, DAY_SLOTS,
+    yearMonths, dayCoverage, coverageShade, COVERAGE_TOTAL_MINUTES,
+  };
 });

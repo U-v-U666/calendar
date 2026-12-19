@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createReadStream } = require('node:fs');
 const { createHash } = require('node:crypto');
+const { replaceExeIcon } = require('./set-exe-icon.cjs');
 
 async function checksum(file) {
   const hash = createHash('sha256');
@@ -35,7 +36,19 @@ async function build() {
     },
   });
   const appExecutable = path.join(target, 'Calender.exe');
-  if (await needsCopy(executable, appExecutable)) await fs.copyFile(executable, appExecutable);
+  const iconPath = path.join(root, 'app', 'assets', 'icon.ico');
+  const stampPath = path.join(target, '.icon-stamp');
+  // 以 Electron 原文件与图标内容作为构建戳：首次构建或两者变化时重新复制并写入图标资源。
+  const stamp = `${await checksum(executable)}:${await checksum(iconPath)}`;
+  let currentStamp = '';
+  try { currentStamp = await fs.readFile(stampPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  let hasExecutable = true;
+  try { await fs.access(appExecutable); } catch { hasExecutable = false; }
+  if (!hasExecutable || currentStamp !== stamp) {
+    await fs.copyFile(executable, appExecutable);
+    replaceExeIcon(appExecutable, iconPath);
+    await fs.writeFile(stampPath, stamp);
+  }
   const appDirectory = path.join(target, 'resources', 'app');
   await fs.mkdir(appDirectory, { recursive: true });
   await fs.cp(path.join(root, 'app'), path.join(appDirectory, 'app'), { recursive: true });

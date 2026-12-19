@@ -14,7 +14,13 @@
       this.rowHeight = 0;
       this.month = '';
       this.frame = 0;
+      this.revealFrame = 0;
       this.idleTimer = null;
+      for (const type of ['wheel', 'pointerdown', 'touchstart']) {
+        viewport.addEventListener(type, () => {
+          if (this.revealFrame) { this.cancelReveal(); this.handleScroll(); }
+        }, { passive: true });
+      }
       viewport.addEventListener('scroll', () => {
         if (!this.frame) this.frame = requestAnimationFrame(() => {
           this.frame = 0;
@@ -44,6 +50,12 @@
       return row;
     }
 
+    measureRowHeight() {
+      const row = this.grid.firstElementChild;
+      // Scroll offsets use layout pixels, even while the viewport is scaled.
+      return row ? Number.parseFloat(getComputedStyle(row).height) || 0 : 0;
+    }
+
     rebuild(week) {
       const first = this.dates.shiftDay(week, -BUFFER_WEEKS * 7) || FIRST_WEEK;
       const rows = [];
@@ -53,28 +65,63 @@
         next = this.dates.shiftDay(next, 7);
       }
       this.grid.replaceChildren(...rows);
-      this.rowHeight = this.grid.firstElementChild.getBoundingClientRect().height;
+      this.rowHeight = this.measureRowHeight();
     }
 
-    reveal(date, align = 'nearest') {
+    cancelReveal() {
+      if (this.revealFrame) cancelAnimationFrame(this.revealFrame);
+      this.revealFrame = 0;
+    }
+
+    reveal(date, align = 'nearest', { animate = false, done } = {}) {
+      this.cancelReveal();
+      if (align === 'month') this.month = '';
       const target = align === 'month' ? `${date.slice(0, 7)}-01` : date;
       const week = this.dates.startOfWeek(target);
-      if (!this.grid.children.length || !this.grid.querySelector(`[data-week="${week}"]`)) this.rebuild(week);
+      const rebuilt = !this.grid.children.length || !this.grid.querySelector(`[data-week="${week}"]`);
+      if (rebuilt) this.rebuild(week);
       this.resize(false);
       const rows = Array.from(this.grid.children);
       const index = rows.findIndex(row => row.dataset.week === week);
       const top = index * this.rowHeight;
-      if (align === 'month' || top < this.viewport.scrollTop) this.viewport.scrollTop = top;
+      let destination = this.viewport.scrollTop;
+      if (align === 'month' || top < this.viewport.scrollTop) destination = top;
       else if (top + this.rowHeight > this.viewport.scrollTop + this.viewport.clientHeight) {
-        this.viewport.scrollTop = top + this.rowHeight - this.viewport.clientHeight;
+        destination = top + this.rowHeight - this.viewport.clientHeight;
       }
-      this.handleScroll();
+      destination = Math.max(0, Math.min(destination, this.viewport.scrollHeight - this.viewport.clientHeight));
+      const start = this.viewport.scrollTop, distance = destination - start;
+      const smooth = animate && window.CalenderMotion.enabled() && this.viewport.clientHeight > 0;
+      if (!smooth || rebuilt || Math.abs(distance) > this.viewport.clientHeight * 2 || Math.abs(distance) < 1) {
+        this.viewport.scrollTop = destination;
+        this.handleScroll();
+        if (smooth && (rebuilt || Math.abs(distance) > this.viewport.clientHeight * 2)) window.CalenderMotion.enter(this.viewport, { y: 0 });
+        done?.();
+        return;
+      }
+      // Suspend buffer maintenance during a short programmatic reveal. Wheel
+      // input can immediately take over, and buffer offsets stay stable.
+      const started = performance.now();
+      const duration = 240;
+      this.month = '';
+      const step = now => {
+        const progress = window.CalenderMotion.enabled() ? Math.min(1, (now - started) / duration) : 1;
+        this.viewport.scrollTop = start + distance * (1 - (1 - progress) ** 3);
+        if (progress < 1) this.revealFrame = requestAnimationFrame(step);
+        else {
+          this.revealFrame = 0;
+          this.handleScroll();
+          done?.();
+        }
+      };
+      this.revealFrame = requestAnimationFrame(step);
     }
 
     resize(update = true) {
-      const height = this.grid.firstElementChild?.getBoundingClientRect().height;
-      if (!height || !this.viewport.clientHeight) return;
+      const height = this.measureRowHeight();
+      if (!height || !this.viewport.clientHeight || this.viewport.closest('[hidden]')) return;
       if (this.rowHeight && Math.abs(height - this.rowHeight) > 0.1) {
+        this.cancelReveal();
         const position = this.viewport.scrollTop / this.rowHeight;
         this.rowHeight = height;
         this.viewport.scrollTop = position * height;
@@ -83,7 +130,7 @@
     }
 
     handleScroll() {
-      if (!this.viewport.clientHeight || !this.rowHeight || !this.grid.children.length) return;
+      if (this.revealFrame || this.viewport.closest('[hidden]') || !this.viewport.clientHeight || !this.rowHeight || !this.grid.children.length) return;
       let changed = false;
       if (this.viewport.scrollTop < this.rowHeight * EDGE_WEEKS) {
         let week = this.grid.firstElementChild.dataset.week;
@@ -112,7 +159,6 @@
       }
       this.updateMonth();
       if (changed) this.refresh();
-      else this.updateTabStop();
     }
 
     updateMonth() {
@@ -130,21 +176,10 @@
 
     refresh() {
       this.grid.querySelectorAll('[data-date]').forEach(button => this.paintDay(button));
-      this.updateTabStop();
-    }
-
-    updateTabStop() {
-      if (!this.rowHeight || !this.viewport.clientHeight) return;
-      const rows = Array.from(this.grid.children);
-      const first = Math.max(0, Math.ceil(this.viewport.scrollTop / this.rowHeight));
-      const last = Math.min(rows.length, Math.ceil((this.viewport.scrollTop + this.viewport.clientHeight) / this.rowHeight));
-      const visible = rows.slice(first, last).flatMap(row => Array.from(row.querySelectorAll('[data-date]')));
-      const target = visible.find(button => button.classList.contains('selected')) || visible[0];
-      this.grid.querySelectorAll('[data-date]').forEach(button => { button.tabIndex = button === target ? 0 : -1; });
     }
 
     trim() {
-      if (!this.rowHeight || !this.viewport.clientHeight) return;
+      if (this.revealFrame || this.viewport.closest('[hidden]') || !this.rowHeight || !this.viewport.clientHeight) return;
       const rows = Array.from(this.grid.children);
       const top = this.viewport.scrollTop;
       const first = Math.max(0, Math.floor(top / this.rowHeight) - BUFFER_WEEKS);
@@ -153,7 +188,6 @@
       rows.slice(last).forEach(row => row.remove());
       rows.slice(0, first).forEach(row => row.remove());
       this.viewport.scrollTop = top - first * this.rowHeight;
-      this.updateTabStop();
     }
   }
 

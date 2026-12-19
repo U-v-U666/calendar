@@ -207,6 +207,7 @@ async function main() {
     await page.locator('#event-title').fill('家庭聚会');
     await page.locator('#event-start').fill('08:30');
     await page.locator('#event-all-day').check();
+    await page.locator('#event-time-fields').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('#event-time-fields').isVisible(), false);
     assert.equal(await page.locator('#event-start').isDisabled(), true);
     await page.locator('#event-all-day').uncheck();
@@ -229,8 +230,8 @@ async function main() {
       'Marker opacity follows the event share inside the slot (1 hour of 2 hours).',
     );
     assert.equal(await selectedDay.locator('.day-slot:not(.has-event)').first().evaluate(element => {
-      const content = getComputedStyle(element, '::after').content;
-      return content === 'none' || content === 'normal';
+      const marker = getComputedStyle(element, '::after');
+      return marker.content === 'none' || marker.content === 'normal' || marker.opacity === '0';
     }), true);
     assert.equal(await selectedDay.locator('.day-allday').isVisible(), true);
     assert.equal(await selectedDay.locator('.day-allday').getAttribute('title'), '全天：家庭聚会');
@@ -376,26 +377,46 @@ async function main() {
     await page.locator('#settings-page').waitFor({ state: 'hidden' });
     await screenshot(page, 'empty.png');
 
+    const holdPress = async (locator, left = false) => {
+      await locator.scrollIntoViewIfNeeded();
+      const bounds = await locator.boundingBox();
+      await page.mouse.move(bounds.x + (left ? 2 : bounds.width / 2), bounds.y + bounds.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(180);
+      await page.mouse.up();
+    };
     await page.locator('#quick-title').fill('整理本周的工作计划');
     await page.locator('#quick-title').press('Enter');
     await page.locator('.task-title').getByText('整理本周的工作计划', { exact: true }).waitFor();
+    const undated = page.locator('#task-list .task-row').filter({ hasText: '整理本周的工作计划' }).locator('.task-meta');
+    await undated.hover();
+    assert.equal(await undated.evaluate(element => getComputedStyle(element).textDecorationLine), 'none');
     await page.keyboard.press('Control+n');
+    assert.equal(await page.locator('#delete-task').isVisible(), false);
     await page.locator('#task-title').fill('读完《小王子》的最后一章');
     await page.locator('#task-important').check();
     const today = await page.evaluate(() => {
       const d = new Date();
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     });
-    await page.locator('#task-date').fill(today);
+    assert.equal(await page.locator('#task-date').inputValue(), '');
+    assert.equal(await page.locator('#task-date').getAttribute('type'), 'text');
+    assert.equal(await page.locator('#task-date').getAttribute('placeholder'), null);
+    await page.locator('#task-date').fill(today.replaceAll('-', ''));
     await page.locator('#save-task').click();
     await page.locator('#task-dialog').waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.task-row').count(), 2);
 
-    await page.locator('[data-view="today"]').click();
+    await page.locator('[data-view="upcoming"]').click();
     assert.equal(await page.locator('.task-row').count(), 1);
     await page.locator('[data-view="important"]').click();
     assert.equal(await page.locator('.task-row').count(), 1);
-    await page.locator('.task-text').click();
+    await holdPress(page.locator('.task-text'), true);
+    assert.equal(await page.locator('#task-dialog').isVisible(), false);
+    await holdPress(page.locator('.task-meta'), true);
+    assert.equal(await page.locator('#task-dialog').isVisible(), false);
+    await holdPress(page.locator('.task-edit svg'));
+    assert.equal(await page.locator('#delete-task').isVisible(), true);
     await page.locator('#task-title').fill('读书 20 分钟，留一点时间给自己');
     await page.locator('#save-task').click();
     await page.locator('#task-dialog').waitFor({ state: 'hidden' });
@@ -422,9 +443,11 @@ async function main() {
 
     const row = page.locator('.task-row').filter({ hasText: '工作计划' });
     await row.hover();
-    await row.locator('[data-action="delete"]').click();
+    await row.locator('[data-action="edit"]').click();
+    await page.locator('#delete-task').click();
+    await page.locator('#task-dialog').waitFor({ state: 'hidden' });
     await page.locator('#undo-delete').waitFor();
-    assert.equal(await page.locator('.task-row').count(), 2);
+    assert.equal(await page.locator('#task-list .task-row').count(), 2);
     await page.locator('#undo-delete').click();
     await page.locator('.task-title').getByText('整理本周的工作计划').waitFor();
 
@@ -448,6 +471,174 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(850, 640));
     await screenshot(page, 'compact.png');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+
+    // The task list groups deadlines by calendar date, including the seven-day boundary.
+    const quickCases = [
+      ['DDL 八天后', 8], ['DDL 七天后', 7], ['DDL 明天', 1], ['DDL 已逾期', -2], ['DDL 明天重要', 1],
+    ];
+    const taskRow = title => page.locator('#task-list .task-row').filter({ has: page.locator('.task-title').getByText(title, { exact: true }) });
+    assert.equal(await page.locator('#quick-date').getAttribute('type'), 'text');
+    assert.equal(await page.locator('#quick-date').getAttribute('placeholder'), null);
+    await page.locator('#quick-title').fill('DDL 八天后');
+    await page.locator('#quick-date').fill('2026-02-30');
+    await page.locator('#quick-submit').click();
+    await page.locator('#toast-message').getByText('请输入有效的截止日期', { exact: false }).waitFor();
+    assert.equal(await taskRow('DDL 八天后').count(), 0);
+    assert.equal(await page.locator('#quick-date').evaluate(input => input === document.activeElement), true);
+    for (const [title, offset] of quickCases) {
+      const date = await page.evaluate(([today, offset]) => window.CalenderDates.shiftDay(today, offset), [today, offset]);
+      await page.locator('#quick-title').fill(title);
+      await page.locator('#quick-date').fill(date.replaceAll('-', '/'));
+      await page.locator('#quick-submit').click();
+      await taskRow(title).waitFor();
+      assert.equal(await page.locator('#quick-date').inputValue(), '');
+    }
+    const starButton = taskRow('DDL 明天重要').locator('[data-action="star"]');
+    await starButton.evaluate(button => { button.dataset.testMarker = 'same-button'; });
+    await holdPress(starButton.locator('svg'));
+    await taskRow('DDL 明天重要').locator('.starred').waitFor();
+    assert.equal(await starButton.getAttribute('data-test-marker'), 'same-button');
+    assert.equal(await starButton.getAttribute('aria-pressed'), 'true');
+    await page.waitForFunction(() => {
+      const star = document.querySelector('.star-button[data-test-marker="same-button"] svg');
+      const style = getComputedStyle(star);
+      return style.fill === style.stroke && style.fill !== getComputedStyle(star.closest('.task-row')).backgroundColor;
+    });
+    await page.locator('[data-view="important"]').click();
+    assert.equal(await taskRow('DDL 明天重要').count(), 1);
+    await page.locator('[data-view="all"]').click();
+    assert.deepEqual(await page.locator('#task-list .task-group-heading').evaluateAll(nodes => nodes.map(node => node.dataset.group)), ['overdue', 'today', 'upcoming', 'later', 'undated']);
+    assert.equal(await taskRow('DDL 已逾期').locator('.task-remaining').innerText(), '逾期 2 天');
+    assert.equal(await taskRow('读书 20 分钟，留一点时间给自己').locator('.task-remaining').innerText(), '今天到期');
+    assert.equal(await taskRow('DDL 明天').locator('.task-remaining').innerText(), '剩 1 天');
+    assert.equal(await taskRow('DDL 七天后').locator('.task-remaining').innerText(), '剩 7 天');
+    assert.equal(await taskRow('DDL 八天后').locator('.task-remaining').innerText(), '剩 8 天');
+    assert.deepEqual(await page.locator('#task-list .task-title').allTextContents().then(titles => titles.slice(0, 6)), ['DDL 已逾期', '读书 20 分钟，留一点时间给自己', 'DDL 明天重要', 'DDL 明天', 'DDL 七天后', 'DDL 八天后']);
+
+    await page.locator('[data-view="upcoming"]').click();
+    assert.equal(await page.locator('#task-list .task-row').count(), 4);
+    const upcomingGroup = page.locator('#task-list [data-group="upcoming"] button');
+    const upcomingArrow = upcomingGroup.locator('.task-group-chevron');
+    await upcomingGroup.evaluate(button => { button.dataset.testMarker = 'same-button'; });
+    await holdPress(upcomingArrow);
+    assert.equal(await upcomingGroup.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#task-list .task-row').count(), 1);
+    assert.equal(await upcomingGroup.getAttribute('data-test-marker'), 'same-button');
+    assert.equal(await upcomingGroup.evaluate(button => getComputedStyle(button).outlineStyle), 'none');
+    await page.keyboard.press('Space');
+    assert.equal(await upcomingGroup.getAttribute('aria-expanded'), 'true');
+    assert.equal(await upcomingGroup.evaluate(button => button === document.activeElement && getComputedStyle(button).outlineStyle === 'solid'), true);
+    await holdPress(upcomingArrow);
+    assert.equal(await upcomingGroup.getAttribute('aria-expanded'), 'false');
+    assert.equal(await upcomingGroup.evaluate(button => getComputedStyle(button).outlineStyle), 'none');
+    await page.locator('#search').fill('DDL 明天');
+    assert.equal(await page.locator('#task-list .task-row').count(), 2);
+    await page.locator('#search').fill('');
+    await page.locator('[data-view="undated"]').click();
+    assert.equal(await page.locator('#task-list .task-row').count(), 3);
+    await page.locator('[data-view="all"]').click();
+
+    await holdPress(taskRow('DDL 八天后').locator('.task-edit svg'));
+    await page.locator('#task-dialog').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#task-title').evaluate(element => document.activeElement === element), true);
+    await page.locator('#task-date').fill('2026-02-30');
+    await page.locator('#save-task').click();
+    await page.locator('#form-error').getByText('请输入有效的截止日期', { exact: false }).waitFor();
+    assert.equal(await page.locator('#task-dialog').isVisible(), true);
+    await page.locator('#task-date').fill(today);
+    await page.locator('#save-task').click();
+    await page.locator('#task-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await taskRow('DDL 八天后').locator('.task-remaining').innerText(), '今天到期');
+    assert.equal(await page.locator('#task-list [data-group="later"]').count(), 0);
+    await page.keyboard.press('Control+z');
+    await taskRow('DDL 八天后').locator('.task-remaining').getByText('剩 8 天').waitFor();
+
+    await taskRow('DDL 已逾期').locator('[data-action="toggle"]').click();
+    await taskRow('DDL 已逾期').waitFor({ state: 'detached' });
+    await page.locator('[data-view="completed"]').click();
+    assert.equal(await taskRow('DDL 已逾期').locator('.task-remaining').innerText(), '—');
+    await taskRow('DDL 已逾期').locator('[data-action="toggle"]').click();
+    await taskRow('DDL 已逾期').waitFor({ state: 'detached' });
+    await page.locator('[data-view="all"]').click();
+    await taskRow('DDL 已逾期').locator('.task-remaining').getByText('逾期 2 天').waitFor();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1180, 820));
+    await screenshot(page, 'tasks-ddl.png');
+
+    // Task categories share the color controls with events and have their own names and assignments.
+    await page.locator('#new-sidebar-task-category').click();
+    await page.locator('#category-name').fill('课程');
+    await page.locator('#category-palette button[value="#d78141"]').click();
+    await page.locator('#save-category').click();
+    await page.locator('#category-dialog').waitFor({ state: 'hidden' });
+    await page.locator('#view-title').getByText('课程', { exact: true }).waitFor();
+    const courseTaskCategory = await page.locator('#quick-category').inputValue();
+    assert.ok(courseTaskCategory && courseTaskCategory !== 'course');
+    await page.locator('#quick-title').fill('整理课程材料');
+    await page.locator('#quick-title').press('Enter');
+    await taskRow('整理课程材料').waitFor();
+    assert.equal(await taskRow('整理课程材料').locator('.task-category-tag').innerText(), '课程');
+    assert.equal(await taskRow('整理课程材料').evaluate(row => row.style.getPropertyValue('--stripe')), '#d78141');
+    assert.equal(await page.locator('#quick-category').inputValue(), courseTaskCategory);
+    assert.equal(await page.locator('#task-list .task-row').count(), 1);
+
+    await taskRow('整理课程材料').locator('.task-edit').click();
+    await page.locator('#edit-task-category').click();
+    await page.locator('#category-name').fill('科研');
+    await page.locator('#category-palette button[value="#39999d"]').click();
+    await page.locator('#save-category').click();
+    await page.locator('#category-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#task-dialog').isVisible(), true);
+    await page.locator('#cancel-dialog').click();
+    assert.equal(await taskRow('整理课程材料').locator('.task-category-tag').innerText(), '科研');
+    assert.equal(await taskRow('整理课程材料').evaluate(row => row.style.getPropertyValue('--stripe')), '#39999d');
+
+    await page.keyboard.press('Control+n');
+    assert.equal(await page.locator('#task-category').inputValue(), courseTaskCategory);
+    await page.locator('#new-task-category').click();
+    await page.locator('#category-name').fill('阅读');
+    await page.locator('#category-palette button[value="#ce6d8e"]').click();
+    await page.locator('#save-category').click();
+    await page.locator('#category-dialog').waitFor({ state: 'hidden' });
+    const readingTaskCategory = await page.locator('#task-category').inputValue();
+    assert.ok(readingTaskCategory && readingTaskCategory !== courseTaskCategory);
+    await page.locator('#task-title').fill('阅读论文');
+    await page.locator('#save-task').click();
+    await page.locator('#task-dialog').waitFor({ state: 'hidden' });
+    await taskRow('阅读论文').waitFor();
+    assert.equal(await taskRow('阅读论文').locator('.task-category-tag').innerText(), '阅读');
+    await page.locator(`[data-task-category="${readingTaskCategory}"]`).click();
+    assert.equal(await page.locator('#task-list .task-row').count(), 1);
+    await page.locator('[data-task-category=""]').click();
+    assert.equal(await taskRow('阅读论文').count(), 0);
+
+    await page.locator('#open-settings').click();
+    const eventCourse = page.locator('#category-list [data-id="course"]');
+    assert.equal(await eventCourse.locator('.category-label').innerText(), '课程');
+    assert.equal(await eventCourse.evaluate(row => row.style.getPropertyValue('--stripe')), '#5387c4');
+    const taskCategoryRow = page.locator(`#task-category-list [data-id="${courseTaskCategory}"]`);
+    await taskCategoryRow.locator('.remove-kind').click();
+    await page.locator('#transfer-category').selectOption(readingTaskCategory);
+    await page.locator('#confirm-remove').click();
+    await page.locator('#remove-category').waitFor({ state: 'hidden' });
+    assert.equal(await taskCategoryRow.count(), 0);
+    await page.locator('#settings-back').click();
+    await page.locator(`[data-task-category="${readingTaskCategory}"]`).click();
+    await taskRow('整理课程材料').waitFor();
+    assert.equal(await taskRow('整理课程材料').locator('.task-category-tag').innerText(), '阅读');
+    assert.equal(await page.locator('#task-list .task-row').count(), 2);
+    await page.keyboard.press('Control+z');
+    await taskRow('整理课程材料').waitFor({ state: 'detached' });
+    await page.locator(`[data-task-category="${courseTaskCategory}"]`).click();
+    assert.equal(await taskRow('整理课程材料').locator('.task-category-tag').innerText(), '科研');
+    await screenshot(page, 'task-categories.png');
+    await app.close();
+    page = await launch();
+    await page.locator('[data-page="tasks"]').click();
+    await page.locator(`[data-task-category="${courseTaskCategory}"]`).click();
+    assert.equal(await taskRow('整理课程材料').locator('.task-category-tag').innerText(), '科研');
+    assert.equal(await taskRow('整理课程材料').evaluate(row => row.style.getPropertyValue('--stripe')), '#39999d');
+    await page.locator(`[data-task-category="${readingTaskCategory}"]`).click();
+    assert.equal(await taskRow('阅读论文').locator('.task-category-tag').innerText(), '阅读');
     assert.deepEqual(errors, []);
     console.log('PASS: continuous wheel/precision scrolling, month/year transitions, date limits, daily events, time input, edit/delete/undo, tasks, restart persistence, compact layout.');
   } finally {

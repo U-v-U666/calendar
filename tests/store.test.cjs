@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { TaskStore } = require('../app/store.cjs');
+const { EventStore } = require('../app/event-store.cjs');
 
 async function store() {
   const root = path.join(__dirname, '..', '.test-data');
@@ -77,4 +78,83 @@ test('inconsistent completion timestamps are rejected on load', async () => {
   tasks[0].completed = true;
   await fs.writeFile(data.file, JSON.stringify({ version: 1, tasks }));
   await assert.rejects(new TaskStore(path.dirname(data.file)).read(), /原文件已保留/);
+});
+
+test('legacy tasks load as unclassified and can be categorized without changing their existing fields', async () => {
+  const data = await store();
+  const { categoryId, plannedDate, ...legacy } = (await data.mutate({ type: 'create', title: '旧任务', dueDate: '2026-12-19', important: true }))[0];
+  await fs.writeFile(data.file, JSON.stringify({ version: 1, tasks: [legacy] }));
+  const reopened = new TaskStore(path.dirname(data.file));
+  assert.deepEqual(await reopened.read(), [{ ...legacy, categoryId: '', plannedDate: '' }]);
+  const study = reopened.categories.find(item => item.name === '学习');
+  await reopened.mutate({ type: 'update', id: legacy.id, title: legacy.title, dueDate: legacy.dueDate, important: true, categoryId: study.id });
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [{ ...legacy, categoryId: study.id, plannedDate: '' }]);
+});
+
+test('task planning supports creation, moves, completion, clearing and undo without changing deadlines or categories', async () => {
+  const data = await store();
+  const [task] = await data.mutate({ type: 'create', title: '学习', dueDate: '2026-12-25', plannedDate: '2026-12-19', categoryId: 'task-study' });
+  assert.equal(task.plannedDate, '2026-12-19');
+  const [moved] = await data.mutate({ type: 'schedule', id: task.id, plannedDate: '2026-12-22' });
+  assert.deepEqual(moved, { ...task, plannedDate: '2026-12-22' });
+  await assert.rejects(data.mutate({ type: 'schedule', id: task.id, plannedDate: '2026-02-30' }));
+  await assert.rejects(data.mutate({ type: 'schedule', id: task.id, plannedDate: '1899-12-31' }));
+  const [completed] = await data.mutate({ type: 'toggle', id: task.id });
+  const [cleared] = await data.mutate({ type: 'schedule', id: task.id, plannedDate: '' });
+  assert.deepEqual(cleared, { ...completed, plannedDate: '' });
+  await data.mutate({ type: 'replaceAll', tasks: [completed], categories: data.categories });
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [completed]);
+  const [updated] = await data.mutate({ type: 'update', id: task.id, title: '学习', dueDate: task.dueDate, categoryId: task.categoryId, important: true });
+  assert.equal(updated.plannedDate, completed.plannedDate);
+});
+
+test('task categories are independent, persist, transfer completed and active tasks, and support snapshot undo', async () => {
+  const data = await store();
+  const events = new EventStore(path.dirname(data.file));
+  const [event] = await events.mutate({ type: 'create', title: '会议', date: '2026-12-19', allDay: true, categoryId: 'work' });
+  const eventCategories = structuredClone(events.categories);
+  const work = data.categories.find(item => item.name === '工作');
+  await data.mutate({ type: 'saveCategory', id: work.id, name: '项目', color: '#CE6D8E' });
+  await data.mutate({ type: 'saveCategory', name: '工作', color: '#5387c4' });
+  const replacement = data.categories.find(item => item.name === '工作');
+  const [active] = await data.mutate({ type: 'create', title: '准备报告', categoryId: work.id });
+  const [completed] = await data.mutate({ type: 'create', title: '提交文件', categoryId: work.id });
+  await data.mutate({ type: 'toggle', id: completed.id });
+  const snapshot = { tasks: await data.read(), categories: structuredClone(data.categories) };
+  assert.equal(snapshot.categories.find(item => item.id === work.id).color, '#ce6d8e');
+  const persisted = new TaskStore(path.dirname(data.file));
+  assert.deepEqual(await persisted.read(), snapshot.tasks);
+  assert.deepEqual(persisted.categories, snapshot.categories);
+  await assert.rejects(data.mutate({ type: 'update', id: active.id, title: active.title, categoryId: 'work' }), /待办分类不存在/);
+  await assert.rejects(data.mutate({ type: 'saveCategory', name: '工作', color: '#123456' }), /同名/);
+  await assert.rejects(data.mutate({ type: 'deleteCategory', id: work.id, targetId: work.id }));
+  const moved = await data.mutate({ type: 'deleteCategory', id: work.id, targetId: replacement.id });
+  assert.ok(moved.every(task => task.categoryId === replacement.id));
+  assert.equal(moved.find(task => task.id === completed.id).completed, true);
+  await data.mutate({ type: 'replaceAll', ...snapshot });
+  assert.deepEqual(await data.read(), snapshot.tasks);
+  assert.deepEqual(data.categories, snapshot.categories);
+  const uncategorized = await data.mutate({ type: 'deleteCategory', id: work.id, targetId: '' });
+  assert.ok(uncategorized.every(task => task.categoryId === ''));
+  const reopenedEvents = new EventStore(path.dirname(data.file));
+  assert.deepEqual(await reopenedEvents.read(), [event]);
+  assert.deepEqual(reopenedEvents.categories, eventCategories);
+});
+
+test('completing an unplanned task on a selected date matches scheduling it there and then toggling', async () => {
+  const data = await store();
+  const date = '2026-12-21';
+  const [direct] = await data.mutate({ type: 'create', title: '直接完成' });
+  const [staged] = await data.mutate({ type: 'create', title: '先安排再完成' });
+  const done = (await data.mutate({ type: 'toggle', id: direct.id, plannedDate: date })).find(task => task.id === direct.id);
+  await data.mutate({ type: 'schedule', id: staged.id, plannedDate: date });
+  const completed = (await data.mutate({ type: 'toggle', id: staged.id })).find(task => task.id === staged.id);
+  assert.equal(done.plannedDate, date);
+  assert.equal(done.completed, true);
+  assert.ok(done.completedAt);
+  const shape = task => ({ ...task, id: '', title: '', createdAt: '', completedAt: '' });
+  assert.deepEqual(shape(done), shape(completed));
+  const pending = (await data.mutate({ type: 'create', title: '非法日期' })).find(task => task.title === '非法日期');
+  await assert.rejects(data.mutate({ type: 'toggle', id: pending.id, plannedDate: '2026-02-30' }));
+  assert.equal((await data.read()).find(task => task.id === pending.id).completed, false);
 });

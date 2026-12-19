@@ -75,7 +75,7 @@ async function main() {
     const block = title => page.locator(`[data-week-event="${id(title)}"]`);
     await select('2026-12-16');
     const monthBounds = await toolbarBounds();
-    assert.equal(monthBounds.length, 6);
+    assert.equal(monthBounds.length, 7);
     await page.locator('[data-calendar-view="week"]').click();
     assert.deepEqual(await toolbarBounds(), monthBounds);
     assert.equal(await page.locator('#month-title').innerText(), '2026年12月14日–20日');

@@ -6,9 +6,14 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Calender</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="motion.js" defer></script>
   <script src="calendar.js" defer></script>
+  <script src="lunar.js" defer></script>
+  <script src="holidays.js" defer></script>
   <script src="calendar-scroll.js" defer></script>
   <script src="week-view.js" defer></script>
+  <script src="year-view.js" defer></script>
+  <script src="plan-view.js" defer></script>
   <script src="renderer.js" defer></script>
   <script src="nju-import.js" defer></script>
 </head>
@@ -29,10 +34,14 @@
     <button data-page="calendar" class="page-link active" aria-label="日历" title="日历" aria-current="page">
       <span class="nav-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4m8-4v4M3.5 10h17M8 14h1m6 0h1m-8 3h1m6 0h1"/></svg></span>
     </button>
+    <button data-page="plan" class="page-link" aria-label="计划" title="计划">
+      <span class="nav-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M9 3.5v17M12.5 8.5h4.5M12.5 12h4.5M12.5 15.5h4.5"/></svg></span>
+    </button>
     <button id="open-settings" class="page-link settings-button" type="button" data-page="settings" aria-label="设置" title="设置">
       <span class="nav-symbol"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
     </button>
   </nav>
+  <div id="workspace-content" class="workspace-content">
   <main id="calendar-page" class="calendar-page" aria-label="日历">
     <div class="calendar-layout">
       <header class="month-header">
@@ -44,10 +53,11 @@
           <button id="previous-month" class="month-arrow" aria-label="上个月" title="上个月"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
           <button id="go-today" class="today-button" aria-label="回到今天" title="回到今天"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M8 3v4m8-4v4M3.5 10h17"/><text id="today-icon-date" x="12" y="18.5" text-anchor="middle"></text></svg></button>
           <button id="next-month" class="month-arrow" aria-label="下个月" title="下个月"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
-          <div class="calendar-view-switch" role="group" aria-label="日历视图"><button type="button" data-calendar-view="month" aria-pressed="true">月</button><button type="button" data-calendar-view="week" aria-pressed="false">周</button></div>
+          <div class="calendar-view-switch" role="group" aria-label="日历视图"><button type="button" data-calendar-view="day" aria-pressed="false">日</button><button type="button" data-calendar-view="week" aria-pressed="false">周</button><button type="button" data-calendar-view="month" aria-pressed="true">月</button><button type="button" data-calendar-view="year" aria-pressed="false">年</button></div>
           <button id="add-event" type="button" class="primary-button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>添加日程</button>
         </div>
       </header>
+      <div id="calendar-content" class="calendar-content">
       <section id="month-content" class="month-panel" aria-labelledby="month-title">
         <div class="weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
         <div id="calendar-scroll" class="calendar-viewport">
@@ -70,44 +80,133 @@
         <div id="week-events-load-error" class="error-banner" role="alert" hidden><span id="week-events-load-error-message"></span><button id="retry-week-events" type="button">重试</button></div>
         <div id="week-view" class="week-view"></div>
       </section>
+      <section id="year-panel" class="year-panel" aria-label="年度视图" hidden>
+        <div id="year-events-load-error" class="error-banner" role="alert" hidden><span id="year-events-load-error-message"></span><button id="retry-year-events" type="button">重试</button></div>
+        <div class="year-stage">
+          <div class="year-track"><div id="year-view" class="year-view"></div></div>
+        </div>
+      </section>
+      <section id="day-panel" class="day-panel" aria-label="日视图" hidden>
+        <section class="day-schedule" aria-labelledby="day-schedule-title">
+          <header class="agenda-header"><h2 id="day-schedule-title">日程</h2><button id="add-day-event" type="button" class="day-tool-button" aria-label="添加日程" title="添加日程" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button></header>
+          <div id="plan-events-error" class="error-banner" role="alert" hidden><span id="plan-events-error-message"></span><button id="retry-plan-events" type="button">重试</button></div>
+          <div id="day-timeline" class="week-view day-timeline" aria-label="当日日程时间轴"></div>
+        </section>
+        <div id="day-divider" class="day-divider" role="separator" aria-label="调整日程与待办宽度" aria-orientation="vertical" aria-controls="day-timeline day-plans" aria-valuemin="35" aria-valuemax="65" aria-valuenow="53" tabindex="0" title="拖动调整左右宽度"></div>
+        <aside id="day-plans" class="day-plans" aria-label="当天计划与待安排任务">
+          <div id="day-task-error" class="error-banner" role="alert" hidden><span id="day-task-error-message"></span><button id="retry-day-tasks" type="button">重试</button></div>
+        </aside>
+      </section>
+      </div>
+    </div>
+  </main>
+  <main id="plan-page" class="calendar-page plan-page" aria-label="计划" hidden>
+    <div class="plan-layout">
+      <header class="month-header plan-header">
+        <div class="calendar-heading"><h1 id="plan-title"></h1><span id="plan-week-number" hidden></span></div>
+        <div class="month-controls">
+          <button id="plan-previous" type="button" class="month-arrow" aria-label="上一时期"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+          <button id="plan-today" type="button" class="today-button" aria-label="回到今天" title="回到今天"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M8 3v4m8-4v4M3.5 10h17"/><text id="plan-today-icon-date" x="12" y="18.5" text-anchor="middle"></text></svg></button>
+          <button id="plan-next" type="button" class="month-arrow" aria-label="下一时期"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
+          <div class="calendar-view-switch" role="group" aria-label="计划视图"><button type="button" data-plan-view="day" aria-pressed="false">日</button><button type="button" data-plan-view="week" aria-pressed="true">周</button><button type="button" data-plan-view="month" aria-pressed="false">月</button></div>
+          <button id="add-plan-task" type="button" class="primary-button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>添加任务</button>
+        </div>
+      </header>
+      <div id="plan-content" class="plan-content">
+      <div id="plan-load-error" class="error-banner" role="alert" hidden><span id="plan-load-error-message"></span><button id="retry-plan" type="button">重试</button></div>
+      <div id="plan-body" class="plan-body">
+        <section id="plan-main" class="plan-main" aria-label="计划总览">
+          <div id="plan-overview"><div class="plan-overview-header"><span id="plan-period-count"></span></div><div id="plan-grid"></div></div>
+        </section>
+        <aside id="plan-sidebar" class="plan-sidebar" aria-label="当天计划与待安排任务">
+          <section id="plan-day-detail" class="plan-day-detail">
+            <header class="agenda-header"><h2 id="plan-day-title"></h2><div class="agenda-tools"><span id="plan-day-count" class="plan-count"></span><button id="add-day-task" type="button" class="day-tool-button" aria-label="添加任务" title="添加任务" hidden disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button></div></header>
+            <div id="plan-day-list"></div>
+            <p id="plan-day-empty" class="plan-empty" hidden>暂无计划</p>
+          </section>
+          <section id="plan-pool" class="plan-pool" data-plan-drop="">
+            <header class="agenda-header"><h2 id="plan-pool-title">待安排</h2><button id="toggle-plan-pool" type="button" class="plan-pool-toggle" aria-expanded="false" aria-controls="plan-pool-content" hidden><svg class="plan-pool-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><span>待安排</span></button><span id="plan-pool-count" class="plan-count"></span></header>
+            <div id="plan-pool-content" class="plan-pool-content">
+              <div id="plan-pool-list"></div><p id="plan-pool-empty" class="plan-empty" hidden>暂无待安排任务</p>
+            </div>
+          </section>
+        </aside>
+      </div>
+      </div>
     </div>
   </main>
   <div class="app-shell" id="tasks-page" hidden>
     <aside class="sidebar">
       <nav aria-label="任务视图">
-        <button class="nav-item active" data-view="all" aria-current="page">全部任务</button>
-        <button class="nav-item" data-view="today">今天</button>
-        <button class="nav-item" data-view="important">重要</button>
-        <button class="nav-item" data-view="completed">已完成</button>
+        <button class="nav-item active" data-view="all" aria-current="page">全部待办<span class="nav-count" aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="upcoming">7天内到期<span class="nav-count" aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="important">重要<span class="nav-count" aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="undated">无截止日期<span class="nav-count" aria-hidden="true"></span></button>
+        <button class="nav-item" data-view="completed">已完成<span class="nav-count" aria-hidden="true"></span></button>
       </nav>
+      <section class="task-category-section" aria-labelledby="task-categories-heading">
+        <header class="task-category-heading">
+          <h2 id="task-categories-heading">分类</h2>
+          <button id="new-sidebar-task-category" type="button" aria-label="新建待办分类" title="新建待办分类" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
+        </header>
+        <div id="task-category-nav"></div>
+      </section>
     </aside>
     <main>
       <div class="content">
         <header class="page-heading">
-          <h1 id="view-title">全部任务</h1>
+          <div>
+            <h1 id="view-title">全部待办</h1>
+            <p id="task-today" class="task-today"></p>
+          </div>
           <input id="search" class="search" placeholder="搜索" aria-label="搜索任务" maxlength="200">
         </header>
         <section class="task-section" aria-label="任务列表">
-          <div class="list-toolbar">
-            <div class="list-tabs" id="list-tabs" aria-label="任务状态">
-              <button class="list-tab selected" data-status="pending">待完成</button>
-              <button class="list-tab" data-status="done">已完成</button>
-            </div>
-            <select id="sort" aria-label="任务排序">
-              <option value="newest">最近添加</option>
-              <option value="due">截止日期</option>
-              <option value="important">重要优先</option>
-            </select>
-          </div>
           <form id="quick-add" class="quick-add">
-            <input id="quick-title" aria-label="快速添加任务" placeholder="添加任务…" maxlength="200" required autocomplete="off">
-            <button type="submit" class="primary-button">添加</button>
+            <input id="quick-title" aria-label="快速添加任务" placeholder="添加任务…" maxlength="200" required autocomplete="off" disabled>
+            <div class="task-category-select quick-category-select">
+              <select id="quick-category" class="text-field" aria-label="待办分类" disabled><option value="">未分类</option></select>
+            </div>
+            <div class="quick-date-field">
+              <label for="quick-date">截止日期</label>
+              <div class="date-input">
+                <input id="quick-date" type="text" aria-label="截止日期（可选）" autocomplete="off" spellcheck="false" disabled>
+                <button id="quick-date-button" type="button" class="date-picker-button" data-date-picker="quick-date" aria-label="选择截止日期" title="选择截止日期" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button>
+                <input id="quick-date-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true" disabled>
+              </div>
+            </div>
+            <button id="quick-submit" type="submit" class="primary-button" disabled>添加</button>
           </form>
           <div id="load-error" class="error-banner" role="alert" hidden>
             <span id="load-error-message"></span><button id="retry-load">重试</button>
           </div>
+          <div id="task-results" class="task-results">
+          <div id="task-columns" class="task-columns" hidden>
+            <span>任务名称</span><span>计划日期</span><span>截止日期</span><span>剩余时间</span>
+            <select id="sort" aria-label="任务排序">
+              <option value="due" selected>截止日期</option>
+              <option value="newest">最近添加</option>
+              <option value="important">重要优先</option>
+            </select>
+          </div>
+          <div id="task-loading" class="task-loading" hidden aria-hidden="true">
+            <div class="task-loading-row"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+            <div class="task-loading-row"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+            <div class="task-loading-row"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+          </div>
           <div id="task-list" class="task-list"></div>
-          <p id="empty-state" class="empty-state" hidden>暂无任务</p>
+          <p id="empty-state" class="empty-state" data-task-motion="empty" hidden>暂无任务</p>
+          <section id="recent-completed" class="recent-completed" aria-labelledby="recent-completed-title" hidden>
+            <h2 class="task-group-heading recent-completed-heading" data-group="recent" data-task-motion="recent-heading">
+              <button type="button" data-action="fold-recent" aria-expanded="true" aria-controls="recent-completed-list">
+                <span class="task-group-chevron" aria-hidden="true"></span>
+                <span class="task-group-name" id="recent-completed-title">最近完成</span>
+                <span id="recent-completed-count" class="task-group-count"></span>
+              </button>
+            </h2>
+            <div id="recent-completed-list" class="recent-completed-list" role="list" aria-label="最近完成的事项"></div>
+          </section>
+          </div>
         </section>
       </div>
     </main>
@@ -165,9 +264,17 @@
             </header>
             <div id="category-list"></div>
           </section>
+          <section class="settings-section category-settings" aria-labelledby="task-categories-title">
+            <header class="category-line">
+              <h2 id="task-categories-title">待办分类</h2>
+              <button id="add-task-category" type="button" title="新建待办分类" aria-label="新建待办分类" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
+            </header>
+            <div id="task-category-list"></div>
+          </section>
         </div>
       </div>
     </main>
+  </div>
   </div>
   <dialog id="remove-category" aria-labelledby="remove-category-title">
     <form id="remove-category-form">
@@ -239,7 +346,7 @@
   <dialog id="category-dialog" aria-labelledby="category-heading">
     <form id="category-form">
       <h2 id="category-heading">新建种类</h2>
-      <label class="field-label" for="category-name">种类名称</label>
+      <label class="field-label" id="category-name-label" for="category-name">种类名称</label>
       <input id="category-name" class="text-field" required maxlength="24" autocomplete="off">
       <div class="color-row">
         <div id="category-palette" class="palette" role="group" aria-label="种类预设颜色"></div>
@@ -257,11 +364,30 @@
       <h2 id="dialog-title">新建任务</h2>
       <label class="field-label" for="task-title">任务</label>
       <input id="task-title" class="text-field" maxlength="200" required autocomplete="off">
+      <label class="field-label" for="task-category">待办分类</label>
+      <div class="category-row">
+        <div class="task-category-select">
+          <select id="task-category" class="text-field"><option value="">未分类</option></select>
+        </div>
+        <button type="button" id="edit-task-category" aria-label="编辑待办分类" title="编辑待办分类" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg></button>
+        <button type="button" id="new-task-category" aria-label="新建待办分类" title="新建待办分类"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg></button>
+      </div>
       <label class="field-label" for="task-date">截止日期（可选）</label>
-      <input id="task-date" class="text-field" type="date" min="1900-01-01" max="9999-12-31">
+      <div class="date-input">
+        <input id="task-date" class="text-field" type="text" autocomplete="off" spellcheck="false">
+        <button type="button" class="date-picker-button" data-date-picker="task-date" aria-label="选择截止日期" title="选择截止日期"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button>
+        <input id="task-date-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true">
+      </div>
+      <label class="field-label" for="task-plan-date">计划日期（可选）</label>
+      <div class="date-input">
+        <input id="task-plan-date" class="text-field" type="text" autocomplete="off" spellcheck="false">
+        <button type="button" class="date-picker-button" data-date-picker="task-plan-date" aria-label="选择计划日期" title="选择计划日期"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button>
+        <input id="task-plan-date-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true">
+      </div>
       <label class="important-field"><input id="task-important" type="checkbox">重要</label>
       <p id="form-error" class="form-error" role="alert"></p>
       <div class="dialog-footer">
+        <button id="delete-task" type="button" class="secondary-button danger-button" aria-label="删除任务" title="删除任务" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg></button>
         <button type="button" class="secondary-button" id="cancel-dialog">取消</button>
         <button class="primary-button" id="save-task" type="submit">添加</button>
       </div>

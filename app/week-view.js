@@ -1,15 +1,17 @@
 (function () {
   'use strict';
+  const holidays = window.CalenderHolidays;
   const DEFAULT_HOUR_HEIGHT = 40;
   const MIN_HOUR_HEIGHT = 20;
   const MAX_HOUR_HEIGHT = 100;
   const MIN_EVENT_HEIGHT = 24;
   const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   const time = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+  const minutesOf = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
 
   class WeekView {
-    constructor({ element, dates, icon, paintEvent, onChangeWeek, onCreate, onEdit }) {
-      Object.assign(this, { element, dates, icon, paintEvent, onChangeWeek, onCreate, onEdit });
+    constructor({ element, dates, icon, paintEvent, onChangeWeek, onCreate, onEdit, singleDay = false }) {
+      Object.assign(this, { element, dates, icon, paintEvent, onChangeWeek, onCreate, onEdit, singleDay });
       element.innerHTML = '<div class="week-scroll"><div class="week-day-header"></div><div class="week-allday" hidden></div><div class="week-time-grid"></div></div>';
       this.scroll = element.querySelector('.week-scroll');
       this.headers = element.querySelector('.week-day-header');
@@ -18,6 +20,12 @@
       this.nowLine = document.createElement('div');
       this.nowLine.className = 'week-now';
       this.nowLine.setAttribute('aria-hidden', 'true');
+      if (singleDay) {
+        this.headers.hidden = true;
+        this.nowLabel = document.createElement('span');
+        this.nowLabel.className = 'day-now-label';
+        this.nowLine.append(this.nowLabel);
+      }
       this.initializedScroll = false;
       this.hourHeight = DEFAULT_HOUR_HEIGHT;
       this.element.style.setProperty('--week-hour-height', `${this.hourHeight}px`);
@@ -75,11 +83,46 @@
     updateTime(now = new Date()) {
       const minutes = now.getHours() * 60 + now.getMinutes();
       this.nowLine.style.top = `calc(${minutes / 60} * var(--week-hour-height))`;
+      if (!this.singleDay) return;
+      this.nowLabel.textContent = time(minutes);
+      const isToday = this.rendered?.week === this.rendered?.today;
+      for (const day of this.timedDays) for (const event of day.events) {
+        if (event.allDay) continue;
+        const button = day.buttons.get(event.id);
+        if (!button) continue;
+        button.classList.toggle('day-event-ended', isToday && minutes >= minutesOf(event.endTime));
+        button.classList.toggle('day-event-active', isToday && minutes >= minutesOf(event.startTime) && minutes < minutesOf(event.endTime));
+      }
+    }
+
+    revealTime(now = new Date()) {
+      const hour = now.getHours() + now.getMinutes() / 60;
+      this.scroll.scrollTop = Math.max(0, (hour - 3) * this.hourHeight);
+    }
+
+    paintGaps(column, events) {
+      const timed = events.filter(event => !event.allDay).sort((a, b) => a.startTime.localeCompare(b.startTime));
+      let end = null;
+      for (const event of timed) {
+        const start = minutesOf(event.startTime);
+        if (end !== null && start - end >= 60) {
+          const gap = document.createElement('span');
+          const duration = start - end;
+          const hours = Math.floor(duration / 60), minutes = duration % 60;
+          gap.className = 'day-free-time';
+          gap.style.top = `calc(${(start + end) / 120} * var(--week-hour-height))`;
+          gap.textContent = `空闲 ${hours} 小时${minutes ? ` ${minutes} 分钟` : ''}`;
+          column.append(gap);
+        }
+        end = Math.max(end ?? 0, minutesOf(event.endTime));
+      }
     }
 
     zoom(event) {
       if (!event.ctrlKey) return;
       event.preventDefault();
+      const motion = window.CalenderMotion;
+      motion.cancelWithin(this.element);
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.scroll.clientHeight : 1;
       const nextHeight = Math.max(MIN_HOUR_HEIGHT, Math.min(MAX_HOUR_HEIGHT,
         this.hourHeight * Math.exp(-event.deltaY * unit / 100)));
@@ -110,8 +153,10 @@
           const end = document.createElement('span');
           end.textContent = `–${event.endTime}`;
           range.append(end);
-          button.append(range);
-          if (event.location) button.append(this.detail('week-event-location', 'pin', event.location));
+          const details = this.singleDay ? document.createElement('div') : button;
+          if (this.singleDay) { details.className = 'day-event-details'; button.append(details); }
+          details.append(range);
+          if (event.location) details.append(this.detail('week-event-location', 'pin', event.location));
           buttons.set(event.id, button);
           column.append(button);
         }
@@ -127,11 +172,21 @@
       });
     }
 
-    render({ date, today, events, ready }) {
+    render({ date, today, events, ready, animateEvents = false, direction = 0 }) {
+      const motion = window.CalenderMotion;
+      const week = this.singleDay ? date : this.dates.startOfWeek(date);
+      const previous = this.rendered;
+      if (previous?.week === week && previous.today === today && previous.events === events && previous.ready === ready) {
+        this.updateTime();
+        return;
+      }
+      this.rendered = { week, today, events, ready };
+      const before = animateEvents && previous?.week === week
+        ? motion.capture(this.element, '[data-week-event]', 'weekEvent', this.scroll) : null;
       const scrollTop = this.scroll.scrollTop;
       this.nowLine.remove();
       this.timedDays = [];
-      const days = this.dates.weekDays(date);
+      const days = this.singleDay ? [date] : this.dates.weekDays(date);
       const headingCells = [], allDayCells = [], timeColumns = [];
       const blank = document.createElement('div'); blank.className = 'week-axis-heading';
       headingCells.push(blank);
@@ -150,6 +205,7 @@
         const heading = document.createElement('div');
         heading.className = 'week-day-heading';
         heading.classList.toggle('is-today', day === today);
+        heading.classList.toggle('rest-day', Boolean(day) && holidays.isRestDay(day));
         if (day) {
           heading.dataset.weekDate = day;
           heading.setAttribute('aria-label', `${day} ${WEEKDAYS[index]}`);
@@ -175,7 +231,6 @@
         for (let hour = 0; hour < 24; hour++) {
           const slot = document.createElement('button'); slot.type = 'button'; slot.className = 'week-time-cell';
           slot.dataset.newDate = day; slot.dataset.hour = hour; slot.disabled = !ready;
-          slot.tabIndex = hour === 9 ? 0 : -1;
           slot.setAttribute('aria-label', `${day} ${time(hour * 60)} 新建日程`);
           slot.style.top = `calc(${hour} * var(--week-hour-height))`;
           column.append(slot);
@@ -183,14 +238,23 @@
         const timedDay = { column, events: dailyEvents, buttons: new Map() };
         this.timedDays.push(timedDay);
         this.layoutTimedEvents(timedDay);
+        if (this.singleDay) this.paintGaps(column, dailyEvents);
         allDayCells.push(cell); timeColumns.push(column);
       });
       this.headers.replaceChildren(...headingCells);
       this.allDay.replaceChildren(...allDayCells);
-      this.allDay.hidden = !days.some(day => (events.get(day) || []).some(event => event.allDay));
+      this.allDay.hidden = !this.singleDay && !days.some(day => (events.get(day) || []).some(event => event.allDay));
       this.grid.replaceChildren(...timeColumns);
-      this.scroll.scrollTop = this.initializedScroll ? scrollTop : 7 * this.hourHeight - 12;
+      if (this.singleDay && date === today && previous?.week !== date) this.revealTime();
+      else this.scroll.scrollTop = this.initializedScroll ? scrollTop : 7 * this.hourHeight - 12;
       this.initializedScroll = true;
+      if (this.singleDay) this.updateTime();
+      motion.play(this.element, before, { resize: true });
+      if (direction && previous?.week !== week && !this.element.closest('[hidden]')) {
+        for (const part of [this.headers, this.allDay, this.grid]) {
+          if (!part.hidden) motion.enter(part, { x: direction * 14, y: 0, duration: 220 });
+        }
+      }
     }
   }
   window.CalenderWeekView = WeekView;
