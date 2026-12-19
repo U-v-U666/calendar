@@ -17,4 +17,5 @@ contextBridge.exposeInMainWorld('calender', {
     return () => ipcRenderer.removeListener('nju:state', listener);
   },
   control: action => ipcRenderer.send('window:control', action),
+  setBackground: color => ipcRenderer.send('window:background', color),
 });

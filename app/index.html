@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Calender</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="theme.js" defer></script>
   <script src="motion.js" defer></script>
   <script src="calendar.js" defer></script>
   <script src="lunar.js" defer></script>
@@ -220,6 +221,24 @@
             </button>
             <h1 id="settings-page-title">设置</h1>
           </header>
+          <section class="settings-section category-settings" aria-labelledby="appearance-title">
+            <header class="category-line">
+              <h2 id="appearance-title">外观</h2>
+            </header>
+            <div class="color-row theme-row mode-row">
+              <span class="theme-label" id="color-mode-label">模式</span>
+              <div id="color-mode" class="mode-switch" role="group" aria-labelledby="color-mode-label">
+                <button type="button" value="light" aria-pressed="false">浅色</button>
+                <button type="button" value="dark" aria-pressed="false">深色</button>
+                <button type="button" value="system" aria-pressed="false">跟随系统</button>
+              </div>
+            </div>
+            <div class="color-row theme-row">
+              <span class="theme-label" id="theme-label">主题色</span>
+              <div id="theme-palette" class="palette" role="group" aria-labelledby="theme-label"></div>
+              <input type="color" id="theme-color" aria-label="自定义主题色" title="自定义主题色">
+            </div>
+          </section>
           <section class="settings-section" aria-labelledby="nju-settings-title">
             <header class="settings-section-head">
               <h2 id="nju-settings-title">南大课表</h2>

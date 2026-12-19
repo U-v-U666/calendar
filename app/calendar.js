@@ -162,6 +162,8 @@
   const COVERAGE_TOTAL_MINUTES = (DAY_END_HOUR - DAY_START_HOUR) * 60; // 16 小时 = 100%
   const COVERAGE_EMPTY_RGB = [255, 255, 255];
   const COVERAGE_FULL_RGB = [30, 98, 73];
+  const COVERAGE_TEXT_RGB = [41, 50, 56];
+  const COVERAGE_INVERSE_RGB = [255, 255, 255];
 
   // 汇总某天所有日程的全天时长，重叠区间只计一次；占 16 小时的比例最高为 100%。
   function dayCoverage(events) {
@@ -189,12 +191,33 @@
     return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
   }
 
-  // 占用比例 0–1 线性映射为无填充到深绿；颜色足够深时改用白字保证可读。
-  function coverageShade(ratio) {
+  function colorTriplet(value) {
+    return Array.isArray(value) && value.length === 3 && value.every(Number.isFinite)
+      ? value.map(channel => Math.max(0, Math.min(255, channel)))
+      : null;
+  }
+
+  function contrastRatio(first, second) {
+    const a = relativeLuminance(first), b = relativeLuminance(second);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  }
+
+  // 占用比例 0–1 线性映射为无填充到主题深色（默认深绿）；颜色足够深时改用反色文字保证可读。
+  // 第二个参数可为完整色值的 RGB 数组（旧用法），或 { from, to, text, inverse } 以适配深色模式。
+  function coverageShade(ratio, palette) {
+    let from = COVERAGE_EMPTY_RGB, to = COVERAGE_FULL_RGB;
+    let text = COVERAGE_TEXT_RGB, inverseInk = COVERAGE_INVERSE_RGB;
+    if (Array.isArray(palette)) {
+      to = colorTriplet(palette) || COVERAGE_FULL_RGB;
+    } else if (palette && typeof palette === 'object') {
+      from = colorTriplet(palette.from) || COVERAGE_EMPTY_RGB;
+      to = colorTriplet(palette.to) || COVERAGE_FULL_RGB;
+      text = colorTriplet(palette.text) || COVERAGE_TEXT_RGB;
+      inverseInk = colorTriplet(palette.inverse) || COVERAGE_INVERSE_RGB;
+    }
     const t = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
-    const rgb = COVERAGE_EMPTY_RGB.map((value, index) => Math.round(value + (COVERAGE_FULL_RGB[index] - value) * t));
-    const luminance = relativeLuminance(rgb);
-    const inverse = 1.05 / (luminance + 0.05) >= (luminance + 0.05) / (relativeLuminance([41, 50, 56]) + 0.05);
+    const rgb = from.map((value, index) => Math.round(value + (to[index] - value) * t));
+    const inverse = contrastRatio(inverseInk, rgb) >= contrastRatio(text, rgb);
     return {
       ratio: t,
       mix: Math.round(t * 10000) / 100,

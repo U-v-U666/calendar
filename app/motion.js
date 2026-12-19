@@ -118,10 +118,14 @@
     if (!element || element.closest('[hidden]') || !enabled()) return;
     const shadow = getComputedStyle(element).boxShadow;
     const ring = value => `${shadow === 'none' ? '' : shadow + ', '}${value}`;
+    const primary = getComputedStyle(document.documentElement).getPropertyValue('--primary').trim();
+    const match = /^#([0-9a-f]{6})$/i.exec(primary);
+    const rgb = match ? [0, 2, 4].map(index => parseInt(match[1].slice(index, index + 2), 16)) : [39, 116, 87];
+    const halo = alpha => `rgb(${rgb.join(' ')} / ${alpha})`;
     return animate(element, [
-      { scale: '1', boxShadow: ring('0 0 0 0 rgb(39 116 87 / 30%)') },
-      { scale: '1.09', boxShadow: ring('0 0 0 4px rgb(39 116 87 / 14%)'), offset: .4 },
-      { scale: '1', boxShadow: ring('0 0 0 8px rgb(39 116 87 / 0%)') },
+      { scale: '1', boxShadow: ring(`0 0 0 0 ${halo('30%')}`) },
+      { scale: '1.09', boxShadow: ring(`0 0 0 4px ${halo('14%')}`), offset: .4 },
+      { scale: '1', boxShadow: ring(`0 0 0 8px ${halo('0%')}`) },
     ], { duration: 420 }, 'pulse');
   }
 

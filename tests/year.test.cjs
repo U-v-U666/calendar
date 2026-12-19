@@ -98,3 +98,26 @@ test('coverage shade maps higher ratios to strictly darker colors with readable 
   assert.equal(coverageShade(2).ratio, 1);
   assert.equal(coverageShade(Number.NaN).ratio, 0);
 });
+
+test('coverage shade blends toward a theme endpoint when provided', () => {
+  const blue = [39, 116, 87];
+  assert.equal(coverageShade(0, blue).hex, '#ffffff');
+  assert.equal(coverageShade(1, blue).hex, '#277457');
+  assert.deepEqual(coverageShade(0.5, blue).rgb, [147, 186, 171]);
+  assert.equal(coverageShade(1, blue).inverse, true);
+  assert.equal(coverageShade(1, [300, -5, 87.4]).hex, '#ff0057');
+  // 非数组或长度不对的端点回退到默认深绿，兼容 map 等传入索引参数的调用。
+  assert.equal(coverageShade(1, 2).hex, '#1e6249');
+  assert.equal(coverageShade(1, [1, 2]).hex, '#1e6249');
+  assert.equal(coverageShade(1, null).hex, '#1e6249');
+});
+
+test('coverage shade supports a dark base and contrast ink', () => {
+  const dark = { from: [27, 33, 35], to: [68, 166, 121], text: [228, 234, 232], inverse: [0, 0, 0] };
+  assert.equal(coverageShade(0, dark).hex, '#1b2123');
+  assert.equal(coverageShade(1, dark).hex, '#44a679');
+  assert.equal(coverageShade(1, dark).inverse, true);
+  assert.equal(coverageShade(0, dark).inverse, false);
+  assert.equal(coverageShade(2, dark).hex, '#44a679');
+  assert.equal(coverageShade(-1, dark).hex, '#1b2123');
+});

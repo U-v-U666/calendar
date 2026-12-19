@@ -1024,11 +1024,21 @@ function renderCalendar({ animateEvents = false, agendaChanged = false, directio
   renderPlan();
 }
 
+function timeMinutes(value) {
+  const [hours, minutes] = value.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+// 右侧当天日程列表：仅选中今天时，结束时间已到的定时日程淡化显示（全天日程不淡化）。
+function isEndedToday(event, now = new Date()) {
+  return event.date === today && !event.allDay && typeof event.endTime === 'string' &&
+    now.getHours() * 60 + now.getMinutes() >= timeMinutes(event.endTime);
+}
 function renderEvent(event) {
   const row = document.createElement('article');
   row.className = 'event-row'; row.dataset.id = event.id;
   paintEvent(row, event);
   row.classList.toggle('important', event.important === true);
+  row.classList.toggle('event-ended', isEndedToday(event));
   row.innerHTML = `<span class="event-time"></span><div class="event-body"><div class="event-content"><span class="event-title"></span></div></div><button class="event-edit" data-event-action="edit" title="编辑日程">${icon('edit')}</button>`;
   row.querySelector('.event-time').textContent = event.allDay ? '全天' : `${event.startTime}–${event.endTime}`;
   row.querySelector('.event-title').textContent = event.title;
@@ -1050,6 +1060,13 @@ function renderEvent(event) {
   }
   row.querySelector('.event-edit').setAttribute('aria-label', `编辑日程：${event.title}`);
   return row;
+}
+function updateAgendaEnded(now = new Date()) {
+  const eventsById = new Map(calendar.events.map(event => [event.id, event]));
+  for (const row of $('event-list').children) {
+    const event = eventsById.get(row.dataset.id);
+    if (event) row.classList.toggle('event-ended', isEndedToday(event, now));
+  }
 }
 
 function categoryById(id) {
@@ -1107,6 +1124,50 @@ for (const scope of ['category', 'event']) {
 }
 $('follow-category').addEventListener('click', () => setEventColor(null));
 $('event-category').addEventListener('change', () => setEventColor(eventColor));
+
+const theme = window.CalenderTheme;
+
+function showTheme(color) {
+  $('theme-color').value = color;
+  for (const button of $('theme-palette').children) {
+    button.setAttribute('aria-pressed', String(button.value === color));
+  }
+}
+
+function chooseTheme(color) {
+  const normalized = theme.normalize(color);
+  if (!normalized) return;
+  showTheme(normalized);
+  theme.save(normalized);
+}
+
+for (const [name, color] of theme.THEME_PRESETS) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.title = name;
+  button.setAttribute('aria-label', name);
+  button.value = color;
+  button.style.setProperty('--stripe', color);
+  button.addEventListener('click', () => chooseTheme(color));
+  $('theme-palette').append(button);
+}
+function showColorMode(mode) {
+  for (const button of $('color-mode').children) {
+    button.setAttribute('aria-pressed', String(button.value === mode));
+  }
+}
+for (const button of $('color-mode').children) {
+  button.addEventListener('click', () => {
+    const mode = theme.normalizeMode(button.value);
+    if (!mode) return;
+    theme.saveMode(mode);
+    showColorMode(mode);
+  });
+}
+$('theme-color').addEventListener('input', event => chooseTheme(event.target.value));
+document.addEventListener('calender:theme-applied', () => yearView.refreshTheme());
+showTheme(theme.read());
+showColorMode(theme.readMode());
 
 function renderCategories(animate = false) {
   $('add-category').disabled = !calendar.ready;
@@ -1897,6 +1958,7 @@ function updateDate() {
     if (calendar.view === 'week') weekView.updateTime();
     if (isDayActive()) { dayTimeline.updateTime(); planView.updatePriority(); }
   }
+  updateAgendaEnded();
   if (state.ready) renderRecentCompleted();
 }
 function tickMinute() {

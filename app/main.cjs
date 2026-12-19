@@ -30,7 +30,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180, height: 820, minWidth: 850, minHeight: 640,
     title: 'Calender', frame: false, show: false,
-    backgroundColor: '#fafaf9',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111516' : '#fafaf9',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -72,7 +72,7 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
   app.whenReady().then(() => {
-    nativeTheme.themeSource = 'light';
+    nativeTheme.themeSource = 'system';
     Menu.setApplicationMenu(null);
     ipcMain.handle('tasks:read', async event => {
       trusted(event);
@@ -105,6 +105,12 @@ if (!app.requestSingleInstanceLock()) {
     njuHandler('nju:commit', token => njuImporter.commit(token));
     njuHandler('nju:undo', token => eventStore.undoCourseImport(token));
     njuHandler('nju:cancel', () => { njuImporter.cancel(); return {}; });
+    ipcMain.on('window:background', (event, color) => {
+      trusted(event);
+      if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) && !mainWindow.isDestroyed()) {
+        mainWindow.setBackgroundColor(color);
+      }
+    });
     ipcMain.on('window:control', (event, action) => {
       trusted(event);
       if (action === 'minimize') mainWindow.minimize();

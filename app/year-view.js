@@ -26,6 +26,26 @@
   const validYear = year => year >= FIRST_YEAR && year <= LAST_YEAR;
   const position = offset => `translate3d(0, ${offset * 100}%, 0)`;
 
+  function parseColor(value) {
+    const match = /^#([0-9a-f]{6})$/i.exec(value.trim());
+    return match ? [0, 2, 4].map(index => parseInt(match[1].slice(index, index + 2), 16)) : null;
+  }
+
+  function themeCoverage() {
+    const style = getComputedStyle(document.documentElement);
+    const raw = name => style.getPropertyValue(name).trim().toLowerCase();
+    const key = [raw('--surface'), raw('--heat'), raw('--text'), raw('--year-inverse')].join('|');
+    return {
+      key,
+      palette: {
+        from: parseColor(raw('--surface')) || undefined,
+        to: parseColor(raw('--heat')) || undefined,
+        text: parseColor(raw('--text')) || undefined,
+        inverse: parseColor(raw('--year-inverse')) || undefined,
+      },
+    };
+  }
+
   class YearView {
     constructor({ element, dates, onSelect, onOpenDay, onChangeYear }) {
       Object.assign(this, { element, dates, onSelect, onOpenDay, onChangeYear });
@@ -344,12 +364,13 @@
 
     updatePage(page, selected) {
       const { today, events, ready } = this.rendered;
-      if (page.today !== today || page.events !== events || page.ready !== ready) {
+      const coverage = themeCoverage();
+      if (page.today !== today || page.events !== events || page.ready !== ready || page.heat !== coverage.key) {
         const currentMonth = today.slice(0, 7);
         for (const section of page.element.querySelectorAll('.year-month')) {
           section.classList.toggle('is-current', section.dataset.yearMonth === currentMonth);
           Array.from(section.querySelector('.year-days').children).forEach((button, index) => {
-            if (button.dataset.yearDate) this.paintDay(button, index, today, selected, events, ready);
+            if (button.dataset.yearDate) this.paintDay(button, index, today, selected, events, ready, coverage.palette);
           });
         }
       } else if (page.selected !== selected) {
@@ -358,7 +379,14 @@
         if (old) this.paintSelection(old, false);
         if (next) this.paintSelection(next, true);
       }
-      Object.assign(page, { today, events, ready, selected });
+      Object.assign(page, { today, events, ready, selected, heat: coverage.key });
+    }
+
+    refreshTheme() {
+      if (!this.rendered) return;
+      for (const [year, page] of this.pages) {
+        this.updatePage(page, year === this.rendered.year ? this.rendered.selectedKey : null);
+      }
     }
 
     revealToday() {
@@ -379,10 +407,10 @@
       button.setAttribute('aria-pressed', String(selected));
     }
 
-    paintDay(button, index, today, selected, events, ready) {
+    paintDay(button, index, today, selected, events, ready, palette) {
       const date = button.dataset.yearDate;
       const { minutes, ratio } = this.dates.dayCoverage(events.get(date) || []);
-      const shade = this.dates.coverageShade(ratio);
+      const shade = this.dates.coverageShade(ratio, palette);
       button.dataset.minutes = String(minutes);
       button.dataset.ratio = String(ratio);
       button.style.setProperty('--ratio', String(ratio));
