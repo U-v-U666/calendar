@@ -2,7 +2,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createReadStream } = require('node:fs');
 const { createHash } = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
 const { replaceExeIcon } = require('./set-exe-icon.cjs');
+const { generateIcons } = require('./make-icon.cjs');
+const runFile = promisify(execFile);
 
 async function checksum(file) {
   const hash = createHash('sha256');
@@ -24,6 +29,7 @@ async function needsCopy(source, destination) {
 
 async function build() {
   const root = path.resolve(__dirname, '..');
+  await generateIcons();
   const executable = require('electron');
   const target = path.join(root, 'release', 'Calender');
   await fs.mkdir(target, { recursive: true });
@@ -45,9 +51,35 @@ async function build() {
   let hasExecutable = true;
   try { await fs.access(appExecutable); } catch { hasExecutable = false; }
   if (!hasExecutable || currentStamp !== stamp) {
-    await fs.copyFile(executable, appExecutable);
-    replaceExeIcon(appExecutable, iconPath);
+    const stagedExecutable = path.join(target, 'Calender.build.exe');
+    try {
+      await fs.copyFile(executable, stagedExecutable);
+      replaceExeIcon(stagedExecutable, iconPath);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.rename(stagedExecutable, appExecutable);
+          break;
+        } catch (error) {
+          // 正常退出后，Electron 的子进程可能稍晚才释放 exe。
+          if (!['EBUSY', 'EPERM'].includes(error.code) || attempt >= 10) throw error;
+          await delay(200);
+        }
+      }
+    } finally {
+      await fs.rm(stagedExecutable, { force: true });
+    }
     await fs.writeFile(stampPath, stamp);
+    if (process.platform === 'win32') {
+      try {
+        const refreshScript = await fs.readFile(path.join(__dirname, 'refresh-exe-icon.ps1'), 'utf8');
+        await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+          `& {\n${refreshScript}\n} -IconPath $env:CALENDER_ICON_PATH -InvalidateIconCache`], {
+          windowsHide: true, env: { ...process.env, CALENDER_ICON_PATH: appExecutable },
+        });
+      } catch (error) {
+        console.warn(`Exe icon updated; refresh its Explorer folder with F5 (${error.message}).`);
+      }
+    }
   }
   const appDirectory = path.join(target, 'resources', 'app');
   await fs.mkdir(appDirectory, { recursive: true });

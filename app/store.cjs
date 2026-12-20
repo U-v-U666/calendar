@@ -3,6 +3,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { writeJson } = require('./storage.cjs');
 const { validateCategories, saveCategory } = require('./categories.cjs');
+const { getLunar } = require('./lunar.js');
 
 const defaultCategories = [
   { id: 'task-study', name: '学习', color: '#5387c4' },
@@ -47,10 +48,48 @@ function validateDate(value) {
   return value;
 }
 
+function validateDateCalendar(value, date) {
+  if (value == null || value === 'solar') return undefined;
+  if (value !== 'lunar') throw new Error('日期历法无效。');
+  if (!date) return undefined;
+  if (!getLunar(date)) throw new Error('农历日期须在公历 1900–2100 年范围内。');
+  return value;
+}
+
 function validatePlannedDate(value) {
   const date = validateDate(value);
   if (date && date < '1900-01-01') throw new Error('请选择有效的计划日期。');
   return date;
+}
+
+function setTaskDate(task, key, value, calendar) {
+  const date = key === 'plannedDate' ? validatePlannedDate(value) : validateDate(value);
+  const calendarKey = key === 'plannedDate' ? 'plannedCalendar' : 'dueCalendar';
+  const mode = validateDateCalendar(calendar === undefined && task[key] === date ? task[calendarKey] : calendar, date);
+  task[key] = date;
+  if (mode) task[calendarKey] = mode;
+  else delete task[calendarKey];
+}
+
+function setTaskTimes(task, input) {
+  if (!task.plannedDate) {
+    if (input.plannedStartTime || input.plannedEndTime) throw new Error('填写时间段前，请先选择计划日期。');
+    delete task.plannedStartTime;
+    delete task.plannedEndTime;
+    return;
+  }
+  const start = input.plannedStartTime === undefined ? task.plannedStartTime || '' : input.plannedStartTime;
+  const end = input.plannedEndTime === undefined ? task.plannedEndTime || '' : input.plannedEndTime;
+  if (start === '' && end === '') {
+    delete task.plannedStartTime;
+    delete task.plannedEndTime;
+    return;
+  }
+  const validTime = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+  if (!validTime(start) || !validTime(end)) throw new Error('请填写有效的计划开始和结束时间（HH:mm）。');
+  if (end <= start) throw new Error('计划结束时间必须晚于开始时间。');
+  task.plannedStartTime = start;
+  task.plannedEndTime = end;
 }
 
 function validateTask(task) {
@@ -61,17 +100,19 @@ function validateTask(task) {
       (task.completedAt !== null && (typeof task.completedAt !== 'string' || !Number.isFinite(Date.parse(task.completedAt))))) {
     throw new Error('任务数据格式有误。');
   }
-  return {
+  const result = {
     id: task.id,
     title: validateTitle(task.title),
-    dueDate: validateDate(task.dueDate),
-    plannedDate: validatePlannedDate(task.plannedDate),
     categoryId: validateCategoryId(task.categoryId),
     important: task.important,
     completed: task.completed,
     createdAt: task.createdAt,
     completedAt: task.completedAt,
   };
+  setTaskDate(result, 'dueDate', task.dueDate, task.dueCalendar);
+  setTaskDate(result, 'plannedDate', task.plannedDate, task.plannedCalendar);
+  setTaskTimes(result, task);
+  return result;
 }
 
 class TaskStore {
@@ -123,12 +164,15 @@ class TaskStore {
         if (targetId && !categories.some(item => item.id === targetId)) throw new Error('请选择其他待办分类。');
         for (const task of tasks) if (task.categoryId === command.id) task.categoryId = targetId;
       } else if (command.type === 'create') {
-        tasks.unshift({
+        const task = {
           id: randomUUID(), title: validateTitle(command.title),
-          dueDate: validateDate(command.dueDate), plannedDate: validatePlannedDate(command.plannedDate),
           categoryId: validateCategoryId(command.categoryId), important: command.important === true,
           completed: false, createdAt: new Date().toISOString(), completedAt: null,
-        });
+        };
+        setTaskDate(task, 'dueDate', command.dueDate, command.dueCalendar);
+        setTaskDate(task, 'plannedDate', command.plannedDate, command.plannedCalendar);
+        setTaskTimes(task, command);
+        tasks.unshift(task);
       } else if (command.type === 'restore') {
         const restored = validateTask(command.task);
         if (!categories.some(item => item.id === restored.categoryId)) restored.categoryId = '';
@@ -148,17 +192,24 @@ class TaskStore {
         switch (command.type) {
           case 'toggle': {
             const completing = !task.completed;
-            if (completing && command.plannedDate !== undefined) task.plannedDate = validatePlannedDate(command.plannedDate);
+            if (completing && command.plannedDate !== undefined) {
+              setTaskDate(task, 'plannedDate', command.plannedDate, command.plannedCalendar);
+              setTaskTimes(task, command);
+            }
             task.completed = completing;
             task.completedAt = completing ? new Date().toISOString() : null;
             break;
           }
           case 'star': task.important = !task.important; break;
-          case 'schedule': task.plannedDate = validatePlannedDate(command.plannedDate); break;
+          case 'schedule':
+            setTaskDate(task, 'plannedDate', command.plannedDate, command.plannedCalendar);
+            setTaskTimes(task, command);
+            break;
           case 'update':
             task.title = validateTitle(command.title);
-            task.dueDate = validateDate(command.dueDate);
-            if (command.plannedDate !== undefined) task.plannedDate = validatePlannedDate(command.plannedDate);
+            setTaskDate(task, 'dueDate', command.dueDate, command.dueCalendar);
+            if (command.plannedDate !== undefined) setTaskDate(task, 'plannedDate', command.plannedDate, command.plannedCalendar);
+            setTaskTimes(task, command);
             if (command.categoryId !== undefined) task.categoryId = validateCategoryId(command.categoryId);
             task.important = command.important === true;
             break;
@@ -177,4 +228,4 @@ class TaskStore {
   }
 }
 
-module.exports = { TaskStore, validateDate };
+module.exports = { TaskStore, validateDate, validateDateCalendar };

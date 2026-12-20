@@ -45,7 +45,7 @@
 
   function selectSemester() {
     const semester = catalog?.semesters.find(item => item.id === $('nju-semester').value);
-    $('nju-start').value = semester?.startDate || '';
+    window.CalenderDateFields.set('nju-start', semester?.startDate || '');
     invalidate();
   }
 
@@ -62,7 +62,7 @@
     }));
     $('nju-semester').value = selected;
     if (previous !== selected || !$('nju-start').value) {
-      $('nju-start').value = state.semesters.find(item => item.id === selected)?.startDate || '';
+      window.CalenderDateFields.set('nju-start', state.semesters.find(item => item.id === selected)?.startDate || '');
     }
     if (!initializedPeriods) {
       $('nju-periods').replaceChildren(...state.periods.map((period, index) => {
@@ -94,7 +94,7 @@
   function restoreBaseline() {
     if (baseline) {
       $('nju-semester').value = baseline.semester;
-      $('nju-start').value = baseline.start;
+      window.CalenderDateFields.set('nju-start', baseline.start);
       Array.from($('nju-periods').querySelectorAll('input')).forEach((input, index) => {
         if (baseline.periods[index] !== undefined) input.value = baseline.periods[index];
       });

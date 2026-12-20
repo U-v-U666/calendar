@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('calender', {
   mutate: command => ipcRenderer.invoke('tasks:mutate', command),
   readEvents: () => ipcRenderer.invoke('events:read'),
   mutateEvent: command => ipcRenderer.invoke('events:mutate', command),
+  readCountdowns: () => ipcRenderer.invoke('countdowns:read'),
+  mutateCountdown: command => ipcRenderer.invoke('countdowns:mutate', command),
   njuStatus: () => ipcRenderer.invoke('nju:status'),
   njuCatalog: () => ipcRenderer.invoke('nju:catalog'),
   njuPreview: options => ipcRenderer.invoke('nju:preview', options),
@@ -18,4 +20,5 @@ contextBridge.exposeInMainWorld('calender', {
   },
   control: action => ipcRenderer.send('window:control', action),
   setBackground: color => ipcRenderer.send('window:background', color),
+  setIcon: png => ipcRenderer.send('window:icon', png),
 });

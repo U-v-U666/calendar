@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { getLunar, getTerm, getLabels, SUPPORTED_YEARS } = require('../app/lunar.js');
+const { getLunar, getSolar, getMonths, getTerm, getLabels, SUPPORTED_YEARS } = require('../app/lunar.js');
 
 const texts = date => getLabels(date).map(item => item.text);
 
@@ -28,6 +28,19 @@ test('lunar dates outside 1900–2100 are not labelled', () => {
   assert.deepEqual(getLabels('2101-01-01'), []);
   assert.equal(getLunar('1900-01-01').monthName, '腊月');
   assert.equal(getLunar('2100-12-31').monthName, '腊月');
+});
+
+test('lunar input converts ordinary months, leap months and supported boundary dates', () => {
+  assert.equal(getSolar({ year: 2026, month: 1, day: 1 }), '2026-02-17');
+  assert.equal(getSolar({ year: 2025, month: 6, day: 1, isLeapMonth: true }), '2025-07-25');
+  assert.equal(getSolar({ year: 2026, month: 6, day: 1, isLeapMonth: true }), null);
+  assert.equal(getSolar({ year: 2026, month: 1, day: 31 }), null);
+  assert.equal(getSolar({ year: 1899, month: 1, day: 1 }), null);
+  assert.equal(getLunar('2026-02-30'), null);
+  assert.equal(getMonths(2025).filter(month => month.month === 6).length, 2);
+  for (const date of ['1900-01-01', '2025-07-25', '2026-02-17', '2100-12-31']) {
+    assert.equal(getSolar(getLunar(date)), date);
+  }
 });
 
 test('the first day of a lunar month shows the month name instead of 初一', () => {

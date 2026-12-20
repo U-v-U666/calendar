@@ -136,6 +136,30 @@
     return total;
   }
 
+  function getMonths(year) {
+    if (!Number.isInteger(year) || year < FIRST_LUNAR_YEAR || year > LAST_LUNAR_YEAR) return [];
+    const info = LUNAR_INFO[year - FIRST_LUNAR_YEAR];
+    const months = [];
+    for (let month = 1; month <= 12; month++) {
+      const name = `${LUNAR_MONTH_NAMES[month - 1]}月`;
+      months.push({ month, isLeapMonth: false, monthName: name, days: monthDays(info, month) });
+      if (month === (info & 0xf)) months.push({ month, isLeapMonth: true, monthName: `闰${name}`, days: info & 0x10000 ? 30 : 29 });
+    }
+    return months;
+  }
+
+  function getSolar({ year, month, day, isLeapMonth = false } = {}) {
+    if (!Number.isInteger(day) || day < 1 || typeof isLeapMonth !== 'boolean') return null;
+    const months = getMonths(year);
+    const index = months.findIndex(item => item.month === month && item.isLeapMonth === isLeapMonth);
+    if (index < 0 || day > months[index].days) return null;
+    let offset = day - 1;
+    for (let y = FIRST_LUNAR_YEAR; y < year; y++) offset += lunarYearDays(LUNAR_INFO[y - FIRST_LUNAR_YEAR]);
+    for (let m = 0; m < index; m++) offset += months[m].days;
+    const date = new Date(LUNAR_EPOCH + offset * DAY_MS).toISOString().slice(0, 10);
+    return date >= '1900-01-01' && date <= '2100-12-31' ? date : null;
+  }
+
   function formatLunarDay(day) {
     if (day === 10) return '初十';
     if (day === 20) return '二十';
@@ -148,7 +172,9 @@
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
     const [year, month, day] = date.split('-').map(Number);
     if (year < FIRST_GREGORIAN_YEAR || year > LAST_GREGORIAN_YEAR) return null;
-    let offset = Math.round((Date.UTC(year, month - 1, day) - LUNAR_EPOCH) / DAY_MS);
+    const timestamp = Date.UTC(year, month - 1, day);
+    if (new Date(timestamp).toISOString().slice(0, 10) !== date) return null;
+    let offset = Math.round((timestamp - LUNAR_EPOCH) / DAY_MS);
     if (offset < 0) return null;
     let lunarYear = FIRST_LUNAR_YEAR;
     let info = 0;
@@ -238,5 +264,5 @@
     return [{ text: lunar.day === 1 ? lunar.monthName : lunar.dayName, kind: 'lunar' }];
   }
 
-  return { getLunar, getTerm, getLabels, SUPPORTED_YEARS: [FIRST_GREGORIAN_YEAR, LAST_GREGORIAN_YEAR] };
+  return { getLunar, getSolar, getMonths, formatLunarDay, getTerm, getLabels, SUPPORTED_YEARS: [FIRST_GREGORIAN_YEAR, LAST_GREGORIAN_YEAR], LUNAR_YEARS: [FIRST_LUNAR_YEAR, LAST_LUNAR_YEAR] };
 });

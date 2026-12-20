@@ -6,21 +6,25 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Calender</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="app-icon.js" defer></script>
   <script src="theme.js" defer></script>
   <script src="motion.js" defer></script>
   <script src="calendar.js" defer></script>
   <script src="lunar.js" defer></script>
+  <script src="countdown.js" defer></script>
+  <script src="date-fields.js" defer></script>
   <script src="holidays.js" defer></script>
   <script src="calendar-scroll.js" defer></script>
   <script src="week-view.js" defer></script>
   <script src="year-view.js" defer></script>
   <script src="plan-view.js" defer></script>
+  <script src="countdown-view.js" defer></script>
   <script src="renderer.js" defer></script>
   <script src="nju-import.js" defer></script>
 </head>
 <body>
   <div class="titlebar">
-    <span class="titlebar-name">Calender</span>
+    <span class="titlebar-name"><img id="app-icon" src="assets/icon.png" width="20" height="20" alt="" draggable="false">Calender</span>
     <div class="window-controls">
       <button data-window="minimize" aria-label="最小化" title="最小化"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
       <button data-window="maximize" aria-label="最大化或还原" title="最大化 / 还原"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
@@ -55,6 +59,7 @@
           <button id="go-today" class="today-button" aria-label="回到今天" title="回到今天"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M8 3v4m8-4v4M3.5 10h17"/><text id="today-icon-date" x="12" y="18.5" text-anchor="middle"></text></svg></button>
           <button id="next-month" class="month-arrow" aria-label="下个月" title="下个月"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg></button>
           <div class="calendar-view-switch" role="group" aria-label="日历视图"><button type="button" data-calendar-view="day" aria-pressed="false">日</button><button type="button" data-calendar-view="week" aria-pressed="false">周</button><button type="button" data-calendar-view="month" aria-pressed="true">月</button><button type="button" data-calendar-view="year" aria-pressed="false">年</button></div>
+          <button id="countdown-toolbar" type="button" class="day-tool-button countdown-toolbar" aria-label="特殊日" title="特殊日" aria-expanded="false" aria-controls="countdown-popover" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12M6 20h12M7 4v3a5 5 0 0 0 2 4l3 1-3 2a5 5 0 0 0-2 4v2m10-16v3a5 5 0 0 1-2 4l-3 1 3 2a5 5 0 0 1 2 4v2"/></svg></button>
           <button id="add-event" type="button" class="primary-button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>添加日程</button>
         </div>
       </header>
@@ -65,7 +70,22 @@
           <div id="calendar-days" class="calendar-days" role="grid" aria-label="月历"></div>
         </div>
       </section>
-      <section class="agenda-panel" aria-labelledby="agenda-title">
+      <aside id="calendar-sidebar" class="calendar-sidebar">
+        <section id="countdown-panel" class="countdown-panel" aria-labelledby="countdown-title">
+          <header class="countdown-header">
+            <h2 id="countdown-title"><button id="countdown-collapse" class="countdown-heading" type="button" aria-expanded="true" aria-controls="countdown-content" title="收起特殊日"><svg class="countdown-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><span>特殊日</span></button></h2>
+            <div class="agenda-tools">
+              <button id="add-countdown" class="day-tool-button" type="button" aria-label="添加特殊日" title="添加特殊日" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+              <button id="countdown-expand" class="day-tool-button" type="button" aria-label="展开特殊日" title="展开特殊日" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/></svg></button>
+            </div>
+          </header>
+          <div id="countdown-content" class="countdown-content">
+            <div id="countdown-error" class="error-banner" role="alert" hidden><span id="countdown-error-message"></span><button id="retry-countdowns" type="button">重试</button></div>
+            <div id="countdown-list"></div>
+          </div>
+        </section>
+        <div id="countdown-divider" class="countdown-divider" role="separator" aria-label="调整特殊日与日程高度" aria-orientation="horizontal" aria-controls="countdown-panel agenda-list-panel" aria-valuemin="20" aria-valuemax="75" aria-valuenow="36" tabindex="0" title="拖动调整高度"></div>
+      <section id="agenda-list-panel" class="agenda-panel" aria-labelledby="agenda-title">
         <header class="agenda-header">
           <h2 id="agenda-title"></h2>
           <div class="agenda-tools" role="group" aria-label="当天日程操作">
@@ -73,10 +93,12 @@
             <button id="paste-day" type="button" class="day-tool-button" aria-label="粘贴当天日程" title="粘贴板中暂无当天日程" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></button>
           </div>
         </header>
+        <div id="agenda-countdowns" class="agenda-countdowns" hidden></div>
         <div id="events-load-error" class="error-banner" role="alert" hidden><span id="events-load-error-message"></span><button id="retry-events">重试</button></div>
         <div id="event-list" class="event-list"></div>
         <p id="events-empty" class="empty-state" hidden>暂无日程</p>
       </section>
+      </aside>
       <section id="week-panel" class="week-panel" aria-label="周视图" hidden>
         <div id="week-events-load-error" class="error-banner" role="alert" hidden><span id="week-events-load-error-message"></span><button id="retry-week-events" type="button">重试</button></div>
         <div id="week-view" class="week-view"></div>
@@ -95,10 +117,12 @@
         </section>
         <div id="day-divider" class="day-divider" role="separator" aria-label="调整日程与待办宽度" aria-orientation="vertical" aria-controls="day-timeline day-plans" aria-valuemin="35" aria-valuemax="65" aria-valuenow="53" tabindex="0" title="拖动调整左右宽度"></div>
         <aside id="day-plans" class="day-plans" aria-label="当天计划与待安排任务">
-          <div id="day-task-error" class="error-banner" role="alert" hidden><span id="day-task-error-message"></span><button id="retry-day-tasks" type="button">重试</button></div>
+          <div id="day-countdown-slot" class="day-countdown-slot" hidden></div>
+          <div id="day-task-content" class="day-task-content"><div id="day-task-error" class="error-banner" role="alert" hidden><span id="day-task-error-message"></span><button id="retry-day-tasks" type="button">重试</button></div></div>
         </aside>
       </section>
       </div>
+      <div id="countdown-popover" class="countdown-popover" hidden inert></div>
     </div>
   </main>
   <main id="plan-page" class="calendar-page plan-page" aria-label="计划" hidden>
@@ -362,6 +386,26 @@
       <div class="dialog-footer"><div class="event-dialog-tools"><button id="delete-event" type="button" class="secondary-button danger-button" aria-label="删除日程" title="删除日程" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg></button><button id="copy-event" type="button" class="secondary-button dialog-icon-button" aria-label="复制日程" title="复制日程"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button><button id="paste-event" type="button" class="secondary-button dialog-icon-button" aria-label="粘贴日程" title="粘贴板中暂无日程" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></button></div><button id="cancel-event" type="button" class="secondary-button">取消</button><button id="save-event" type="submit" class="primary-button">添加</button></div>
     </form>
   </dialog>
+  <dialog id="countdown-dialog" aria-labelledby="countdown-dialog-title">
+    <form id="countdown-form">
+      <h2 id="countdown-dialog-title">新建特殊日</h2>
+      <label class="field-label" for="countdown-name">名称</label>
+      <input id="countdown-name" class="text-field" maxlength="200" required autocomplete="off">
+      <label class="field-label" for="countdown-date">日期</label>
+      <div class="date-input"><input id="countdown-date" class="text-field" type="text" required autocomplete="off" spellcheck="false"><button type="button" class="date-picker-button" data-date-picker="countdown-date" aria-label="选择日期" title="选择日期"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button><input id="countdown-date-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true"></div>
+      <div class="countdown-fields">
+        <div><label class="field-label" for="countdown-kind">类型</label><select id="countdown-kind" class="text-field"><option value="countdown">倒数日</option><option value="countup">正数日</option></select></div>
+        <div id="countdown-repeat-field"><label class="field-label" for="countdown-repeat">重复</label><select id="countdown-repeat" class="text-field"><option value="none">不重复</option><option value="yearly">每年重复</option></select></div>
+        <div id="countdown-lead-days-field"><label class="field-label" for="countdown-lead-days">提前显示（天）</label><input id="countdown-lead-days" class="text-field" type="number" min="0" step="1" inputmode="numeric" placeholder="不限" autocomplete="off"></div>
+      </div>
+      <label class="field-label" for="countdown-color">颜色</label>
+      <div class="countdown-color-row"><label class="important-field"><input id="countdown-follow-theme" type="checkbox" checked>跟随主题</label><input id="countdown-color" type="color" value="#277457" aria-label="特殊日颜色"><label class="important-field countdown-pin-field"><input id="countdown-pinned" type="checkbox">置顶</label></div>
+      <label class="field-label" for="countdown-notes">备注</label>
+      <textarea id="countdown-notes" class="text-field" maxlength="3000" rows="3"></textarea>
+      <p id="countdown-form-error" class="form-error" role="alert"></p>
+      <div class="dialog-footer"><div class="event-dialog-tools"><button id="delete-countdown" type="button" class="secondary-button danger-button" aria-label="删除特殊日" title="删除特殊日" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg></button></div><button id="cancel-countdown" type="button" class="secondary-button">取消</button><button id="save-countdown" type="submit" class="primary-button">添加</button></div>
+    </form>
+  </dialog>
   <dialog id="category-dialog" aria-labelledby="category-heading">
     <form id="category-form">
       <h2 id="category-heading">新建种类</h2>
@@ -403,6 +447,24 @@
         <button type="button" class="date-picker-button" data-date-picker="task-plan-date" aria-label="选择计划日期" title="选择计划日期"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button>
         <input id="task-plan-date-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true">
       </div>
+      <div class="time-fields" id="task-time-fields">
+        <div>
+          <label class="field-label" for="task-plan-start">开始时间（可选）</label>
+          <div class="time-input">
+            <input id="task-plan-start" class="text-field" type="text" inputmode="numeric" placeholder="HH:mm" maxlength="8" autocomplete="off" spellcheck="false">
+            <button type="button" class="time-picker-button" data-time-picker="task-plan-start" aria-label="选择计划开始时间" title="选择计划开始时间"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg></button>
+            <input id="task-plan-start-picker" class="native-time-picker" type="time" step="60" tabindex="-1" aria-hidden="true">
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="task-plan-end">结束时间（可选）</label>
+          <div class="time-input">
+            <input id="task-plan-end" class="text-field" type="text" inputmode="numeric" placeholder="HH:mm" maxlength="8" autocomplete="off" spellcheck="false">
+            <button type="button" class="time-picker-button" data-time-picker="task-plan-end" aria-label="选择计划结束时间" title="选择计划结束时间"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg></button>
+            <input id="task-plan-end-picker" class="native-time-picker" type="time" step="60" tabindex="-1" aria-hidden="true">
+          </div>
+        </div>
+      </div>
       <label class="important-field"><input id="task-important" type="checkbox">重要</label>
       <p id="form-error" class="form-error" role="alert"></p>
       <div class="dialog-footer">
@@ -410,6 +472,18 @@
         <button type="button" class="secondary-button" id="cancel-dialog">取消</button>
         <button class="primary-button" id="save-task" type="submit">添加</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="lunar-date-dialog" aria-labelledby="lunar-picker-title">
+    <form id="lunar-picker-form">
+      <h2 id="lunar-picker-title">农历日期</h2>
+      <div class="lunar-picker-fields">
+        <div><label class="field-label" for="lunar-picker-year">年</label><select id="lunar-picker-year" class="text-field"></select></div>
+        <div><label class="field-label" for="lunar-picker-month">月</label><select id="lunar-picker-month" class="text-field"></select></div>
+        <div><label class="field-label" for="lunar-picker-day">日</label><select id="lunar-picker-day" class="text-field"></select></div>
+      </div>
+      <p id="lunar-picker-equivalent" aria-live="polite"></p>
+      <div class="dialog-footer"><button type="button" id="lunar-picker-clear" class="secondary-button">清除</button><button type="button" id="lunar-picker-cancel" class="secondary-button">取消</button><button type="submit" id="lunar-picker-save" class="primary-button">确定</button></div>
     </form>
   </dialog>
   <div class="toast" id="toast" role="status" hidden>

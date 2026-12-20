@@ -186,16 +186,32 @@
     for (const [name, value] of Object.entries(variables)) root.style.setProperty(name, value);
   }
 
-  function notifyWindow(mode) {
+  function iconPalette(color, mode = 'light') {
+    const normalized = normalize(color) || DEFAULT_THEME;
+    const dark = mode === 'dark';
+    const [h, s] = rgbToHsl(hexToRgb(normalized));
+    const neutral = s < NEUTRAL_SATURATION;
+    const variables = derive(normalized, mode);
+    return {
+      tile: variables ? variables['--accent'] : DEFAULT_THEME,
+      paper: dark ? toHex(hslToRgb(h, neutral ? s : 0.12, 0.15)) : '#fffaf2',
+      binding: variables ? variables['--accent-ink'] : '#215b46',
+      mark: toHex(hslToRgb(h, neutral ? s : clamp(s, 0.24, 0.40), dark ? 0.70 : 0.52)),
+      sun: '#e9bd61',
+    };
+  }
+
+  function notifyWindow(mode, color) {
     try {
       if (window.calender && typeof window.calender.setBackground === 'function') {
         window.calender.setBackground(WINDOW_BACKGROUND[mode]);
       }
+      if (window.CalenderIcon) window.CalenderIcon.update(iconPalette(color, mode));
     } catch {}
   }
 
-  function announce() {
-    notifyWindow(effectiveMode());
+  function announce(color) {
+    notifyWindow(effectiveMode(), color);
     if (typeof document !== 'undefined' && typeof CustomEvent === 'function') {
       document.dispatchEvent(new CustomEvent('calender:theme-applied'));
     }
@@ -205,8 +221,9 @@
     if (typeof document === 'undefined') return;
     const mode = resolveMode(readMode());
     document.documentElement.dataset.mode = mode;
-    applyColor(read());
-    announce();
+    const color = read();
+    applyColor(color);
+    announce(color);
   }
 
   function apply(color) {
@@ -214,7 +231,7 @@
     const mode = resolveMode(readMode());
     document.documentElement.dataset.mode = mode;
     applyColor(color);
-    announce();
+    announce(color);
   }
 
   function save(color) {
@@ -244,6 +261,6 @@
 
   return {
     STORAGE_KEY, MODE_KEY, DEFAULT_THEME, DEFAULT_MODE, COLOR_MODES, THEME_PRESETS, THEME_VARIABLES,
-    normalize, normalizeMode, derive, resolveMode, read, readMode, save, saveMode, apply, refresh, init,
+    normalize, normalizeMode, derive, iconPalette, resolveMode, read, readMode, save, saveMode, apply, refresh, init,
   };
 });

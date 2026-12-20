@@ -1,9 +1,10 @@
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session } = require('electron');
 const path = require('node:path');
 const { mkdirSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { TaskStore } = require('./store.cjs');
 const { EventStore } = require('./event-store.cjs');
+const { CountdownStore } = require('./countdown-store.cjs');
 const { NjuImporter } = require('./nju-importer.cjs');
 
 const dataDirectory = process.env.CALENDER_DATA_DIR || (app.isPackaged
@@ -14,6 +15,7 @@ app.setPath('userData', dataDirectory);
 app.setName('Calender');
 const store = new TaskStore(dataDirectory);
 const eventStore = new EventStore(dataDirectory);
+const countdownStore = new CountdownStore(dataDirectory);
 const page = path.join(__dirname, 'index.html');
 let mainWindow;
 let njuImporter;
@@ -51,7 +53,7 @@ function createWindow() {
   mainWindow.on('close', event => {
     if (readyToClose) return;
     event.preventDefault();
-    Promise.all([store.queue, eventStore.queue]).finally(() => {
+    Promise.all([store.queue, eventStore.queue, countdownStore.queue]).finally(() => {
       readyToClose = true;
       mainWindow.close();
     });
@@ -94,6 +96,16 @@ if (!app.requestSingleInstanceLock()) {
       try { return { ok: true, events: await eventStore.mutate(command), categories: eventStore.categories }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
+    ipcMain.handle('countdowns:read', async event => {
+      trusted(event);
+      try { return { ok: true, items: await countdownStore.read() }; }
+      catch (error) { return { ok: false, error: error.message }; }
+    });
+    ipcMain.handle('countdowns:mutate', async (event, command) => {
+      trusted(event);
+      try { return { ok: true, items: await countdownStore.mutate(command) }; }
+      catch (error) { return { ok: false, error: error.message }; }
+    });
     const njuHandler = (name, action) => ipcMain.handle(name, async (event, ...args) => {
       trusted(event);
       try { return { ok: true, ...await action(...args) }; }
@@ -110,6 +122,18 @@ if (!app.requestSingleInstanceLock()) {
       if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) && !mainWindow.isDestroyed()) {
         mainWindow.setBackgroundColor(color);
       }
+    });
+    ipcMain.on('window:icon', (event, png) => {
+      trusted(event);
+      if (mainWindow.isDestroyed() || typeof png !== 'string' || png.length > 200000 ||
+          !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(png)) return;
+      const buffer = Buffer.from(png.slice('data:image/png;base64,'.length), 'base64');
+      // 先限制 PNG 尺寸再解码；渲染进程只能提交固定大小的图标，不能访问任意路径。
+      if (buffer.length < 33 || buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+          buffer.toString('ascii', 12, 16) !== 'IHDR' ||
+          buffer.readUInt32BE(16) !== 256 || buffer.readUInt32BE(20) !== 256) return;
+      const icon = nativeImage.createFromBuffer(buffer);
+      if (!icon.isEmpty()) mainWindow.setIcon(icon);
     });
     ipcMain.on('window:control', (event, action) => {
       trusted(event);

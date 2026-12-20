@@ -120,6 +120,33 @@ test('grey input produces a neutral theme', () => {
   }
 });
 
+test('sunrise icon follows theme hue while keeping its sun gold', () => {
+  const hues = new Set();
+  for (const [, color] of [...theme.THEME_PRESETS, ['custom', '#4070c0']]) {
+    const light = theme.iconPalette(color, 'light');
+    const dark = theme.iconPalette(color, 'dark');
+    for (const value of [...Object.values(light), ...Object.values(dark)]) assert.ok(isHex(value));
+    assert.equal(light.sun, dark.sun, 'the sun keeps its own accent color');
+    assert.ok(luminance(light.paper) > luminance(dark.paper), 'paper adapts to dark mode');
+    assert.ok(luminance(light.tile) > luminance(dark.tile), 'tile adapts to dark mode');
+    assert.ok(contrast(light.binding, light.paper) >= 4.5, 'bindings stay clear on light paper');
+    assert.ok(contrast(dark.binding, dark.paper) >= 4.5, 'bindings stay clear on dark paper');
+    hues.add(light.tile);
+  }
+  assert.equal(hues.size, theme.THEME_PRESETS.length + 1);
+  const [r, g, b] = hexToRgb(theme.iconPalette('#4070c0').mark);
+  assert.ok(b > g && g > r, 'custom blue produces blue date blocks');
+  assert.deepEqual(theme.iconPalette('invalid'), theme.iconPalette(theme.DEFAULT_THEME));
+  for (const mode of ['light', 'dark']) {
+    const grey = theme.iconPalette('#808080', mode);
+    for (const key of ['tile', 'binding', 'mark']) {
+      const [r, g, b] = hexToRgb(grey[key]);
+      assert.equal(r, g);
+      assert.equal(g, b);
+    }
+  }
+});
+
 test('derived palettes keep text and controls readable for every hue', () => {
   for (let h = 0; h < 360; h += 10) {
     for (const s of [0, 0.15, 0.35, 0.6, 1]) {

@@ -6,6 +6,7 @@
   const MAX_HOUR_HEIGHT = 100;
   const MIN_EVENT_HEIGHT = 24;
   const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const NO_COUNTDOWNS = [];
   const time = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
   const minutesOf = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
 
@@ -172,15 +173,15 @@
       });
     }
 
-    render({ date, today, events, ready, animateEvents = false, direction = 0 }) {
+    render({ date, today, events, countdowns = NO_COUNTDOWNS, ready, animateEvents = false, direction = 0 }) {
       const motion = window.CalenderMotion;
       const week = this.singleDay ? date : this.dates.startOfWeek(date);
       const previous = this.rendered;
-      if (previous?.week === week && previous.today === today && previous.events === events && previous.ready === ready) {
+      if (previous?.week === week && previous.today === today && previous.events === events && previous.countdowns === countdowns && previous.ready === ready) {
         this.updateTime();
         return;
       }
-      this.rendered = { week, today, events, ready };
+      this.rendered = { week, today, events, countdowns, ready };
       const before = animateEvents && previous?.week === week
         ? motion.capture(this.element, '[data-week-event]', 'weekEvent', this.scroll) : null;
       const scrollTop = this.scroll.scrollTop;
@@ -208,7 +209,7 @@
         heading.classList.toggle('rest-day', Boolean(day) && holidays.isRestDay(day));
         if (day) {
           heading.dataset.weekDate = day;
-          heading.setAttribute('aria-label', `${day} ${WEEKDAYS[index]}`);
+          window.paintCountdownMarker(heading, countdowns, day, `${day} ${WEEKDAYS[index]}`);
           if (day === today) heading.setAttribute('aria-current', 'date');
           const weekday = document.createElement('span'); weekday.className = 'week-weekday'; weekday.textContent = WEEKDAYS[index];
           const number = document.createElement('span'); number.className = 'week-date'; number.textContent = Number(day.slice(8));

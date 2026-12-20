@@ -113,7 +113,7 @@
       this.get('day-task-error-message').textContent = taskError || '';
       const detail = this.get('plan-day-detail');
       const pool = this.get('plan-pool');
-      const parent = this.get(dailyMode ? 'day-plans' : 'plan-sidebar');
+      const parent = this.get(dailyMode ? 'day-task-content' : 'plan-sidebar');
       if (detail.parentElement !== parent) parent.append(detail, pool);
       this.get('add-day-task').hidden = !dailyMode;
       this.get('add-day-task').disabled = !ready;

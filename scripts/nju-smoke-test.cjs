@@ -93,6 +93,14 @@ async function main() {
     await page.locator('#nju-semester').selectOption('2025-2026-2');
     assert.equal(await page.locator('#nju-start').inputValue(), '2026-02-23');
     await page.locator('#nju-semester').selectOption('2026-2027-1');
+    const firstMonday = require('../app/lunar.js').getLunar('2026-08-24');
+    await page.locator('#nju-start-calendar').selectOption('lunar');
+    await page.locator('#nju-start-lunar-button').click();
+    assert.equal(await page.locator('#lunar-picker-year').inputValue(), String(firstMonday.year));
+    assert.equal(await page.locator('#lunar-picker-month').inputValue(), `${firstMonday.month}${firstMonday.isLeapMonth ? 'L' : ''}`);
+    assert.equal(await page.locator('#lunar-picker-day').inputValue(), String(firstMonday.day));
+    await page.locator('#lunar-picker-save').click();
+    assert.equal(await page.locator('#nju-start').inputValue(), '2026-08-24');
     await page.locator('#nju-preview').click();
     await page.locator('#nju-counts').getByText('新增 6 · 更新 0 · 移除 0 · 未变 0').waitFor();
     assert.equal(await page.locator('#nju-preview-rows tr').count(), 6);
@@ -117,7 +125,7 @@ async function main() {
     assert.equal(await importedRow.locator('.event-extra').getAttribute('open'), null);
     assert.equal(await importedRow.locator('.event-notes').isVisible(), false);
     await importedRow.locator('.event-extra summary').click();
-    assert.equal(await importedRow.locator('.event-notes').isVisible(), true);
+    await importedRow.locator('.event-notes').waitFor({ state: 'visible' });
     assert.match(await importedRow.locator('.event-notes').innerText(), /教师甲/);
     await importedRow.locator('.event-edit').click();
     assert.equal(await page.locator('#event-notes').inputValue(), imported.notes);

@@ -47,10 +47,13 @@ const dates = window.CalenderDates;
 const lunar = window.CalenderLunar;
 const holidays = window.CalenderHolidays;
 const motion = window.CalenderMotion;
+const dateFields = window.CalenderDateFields;
+dateFields.init({ normalizeDate: normalizeTaskDate, today: localDate, onError: toast });
 const EVENT_KIND_LABELS = { course: '课程', personal: '个人日程', important: '重要' };
 const NO_EVENTS = [];
+let calendarEntries = [];
 let calendarEvents = new Map();
-let renderedEvents, renderedCategories;
+let renderedEvents, renderedCategories, renderedTasks, renderedTaskCategories;
 const calendarScroller = new window.CalenderScroller({
   viewport: $('calendar-scroll'), grid: $('calendar-days'), dates,
   createDay: createCalendarDay, paintDay: paintCalendarDay,
@@ -60,13 +63,13 @@ const weekView = new window.CalenderWeekView({
   element: $('week-view'), dates, icon, paintEvent,
   onChangeWeek: date => selectDate(date, false, 'nearest', { direction: Math.sign(date.localeCompare(calendar.date)) }),
   onCreate: defaults => openEventDialog(null, defaults),
-  onEdit: id => { const event = calendar.events.find(item => item.id === id); if (event) openEventDialog(event); },
+  onEdit: editCalendarEntry,
 });
 const dayTimeline = new window.CalenderWeekView({
   element: $('day-timeline'), dates, icon, paintEvent, singleDay: true,
   onChangeWeek: date => planView.selectDate(date),
   onCreate: defaults => openEventDialog(null, defaults),
-  onEdit: id => { const event = calendar.events.find(item => item.id === id); if (event) openEventDialog(event); },
+  onEdit: editCalendarEntry,
 });
 const yearView = new window.CalenderYearView({
   element: $('year-view'), dates,
@@ -98,6 +101,11 @@ let dailyScroll = null;
 let settingsReturnPage = 'calendar';
 let editingEventId = null;
 let eventActionQueue = Promise.resolve();
+let countdowns = [];
+let countdownReady = false;
+let countdownError = '';
+let countdownActionQueue = Promise.resolve();
+let editingCountdownId = null;
 const EVENT_CLIPBOARD_KEY = 'calender-event-clipboard';
 const DAY_CLIPBOARD_KEY = 'calender-day-clipboard';
 let eventClipboard = readEventClipboard();
@@ -106,6 +114,11 @@ let dayActionBusy = false;
 const MAX_UNDO_STEPS = 100;
 const undoStack = [];
 let undoBusy = false;
+const countdownView = new window.CalenderCountdownView({
+  icon, onCreate: () => openCountdownDialog(), onEdit: openCountdownDialog,
+  onPin: id => mutateCountdown({ type: 'pin', id }), onSelect: goToCountdownDate,
+  onError: toast, onRetry: loadCountdowns,
+});
 
 function pushUndo(entry) {
   undoStack.push(entry);
@@ -215,7 +228,7 @@ function eventToClipboardFields(event) {
 function syncAgendaTools() {
   const hasEvents = calendar.ready && calendar.events.some(event => event.date === calendar.date);
   $('copy-day').disabled = !hasEvents || dayActionBusy;
-  $('copy-day').title = hasEvents ? '复制当天日程' : '当天暂无日程';
+  $('copy-day').title = hasEvents ? '复制当天日程' : '当天暂无可复制日程';
   $('paste-day').disabled = !calendar.ready || dayActionBusy || !dayClipboard;
   $('paste-day').title = dayClipboard ? `粘贴当天日程（${dayClipboard.length} 项）` : '粘贴板中暂无当天日程';
 }
@@ -496,7 +509,7 @@ function render({ layout = false, filter = false } = {}) {
   if (filter) results.scrollTop = 0;
   renderRecentCompleted({ layout: false });
   motion.play(results, before, { fadeRows: true });
-  renderPlan();
+  renderCalendar();
 }
 
 function isDayActive() {
@@ -601,7 +614,7 @@ function renderPlan() {
     motion.setRegion(panel, true);
   }
   planView.render({
-    tasks: state.tasks, events: calendar.events, today, ready: state.ready, eventsReady: calendar.ready,
+    tasks: state.tasks, events: calendarEntries, today, ready: state.ready, eventsReady: calendar.ready,
     taskError: $('load-error').hidden ? '' : $('load-error-message').textContent,
   });
   if (daily) {
@@ -612,7 +625,7 @@ function renderPlan() {
     dayTimeline.render({ date: planView.date, today, events: calendarEvents, ready: calendar.ready });
     if (dailyScroll?.date === planView.date) {
       dayTimeline.scroll.scrollTop = dailyScroll.timeline;
-      $('day-plans').scrollTop = dailyScroll.plans;
+      $('day-task-content').scrollTop = dailyScroll.plans;
     }
     dailyScroll = null;
   }
@@ -656,7 +669,7 @@ function renderTask(task, previous) {
   const planned = row.querySelector('.task-plan-meta');
   planned.textContent = formatTaskDate(task.plannedDate);
   planned.classList.toggle('is-empty', !task.plannedDate);
-  planned.title = task.plannedDate || '无计划日期';
+  planned.title = task.plannedDate ? `${task.plannedDate}${task.plannedStartTime ? ` ${task.plannedStartTime}–${task.plannedEndTime}` : ''}` : '无计划日期';
   const date = row.querySelector('.task-meta');
   date.textContent = formatTaskDate(task.dueDate);
   date.classList.toggle('is-empty', !task.dueDate);
@@ -760,6 +773,17 @@ function selectDate(date, focus = false, align = 'nearest', { animate = false, d
     yearView.revealToday();
   } else if (pulse && calendar.view === 'day') {
     dayTimeline.revealTime();
+  }
+}
+
+function goToCountdownDate(date) {
+  selectDate(date, false, 'nearest', { animate: true });
+  if (calendar.view === 'year') {
+    const day = yearView.element.querySelector(`[data-year-date="${date}"]`);
+    day?.scrollIntoView({ block: 'nearest' });
+    motion.pulse(day);
+  } else if (calendar.view === 'week') {
+    motion.pulse($('week-view').querySelector(`[data-week-date="${date}"] .week-date`));
   }
 }
 
@@ -883,9 +907,10 @@ function paintCalendarDay(button) {
   button.parentElement?.setAttribute('aria-selected', String(date === calendar.date));
   const events = calendarEvents.get(date) || NO_EVENTS;
   // Scrolling or moving the selection does not change the slot contents.
-  if (button.paintedEvents === events && button.paintedCategories === calendar.categories) return;
+  if (button.paintedEvents === events && button.paintedCategories === calendar.categories && button.paintedCountdowns === countdowns) return;
   button.paintedEvents = events;
   button.paintedCategories = calendar.categories;
+  button.paintedCountdowns = countdowns;
   const slots = dates.daySlots(events);
   let occupied = 0;
   slots.forEach((slot, index) => {
@@ -920,7 +945,7 @@ function paintCalendarDay(button) {
   const lunarAria = lunarLabels.length
     ? (lunarLabels[0].kind === 'lunar' ? `，农历${lunarLabels[0].text}` : `，${lunarLabels.map(item => item.text).join('、')}`)
     : '';
-  button.setAttribute('aria-label', `${date}${lunarAria}${count ? `，${count} 项日程，占用 ${occupied} 个时段` : ''}`);
+  window.paintCountdownMarker(button, countdowns, date, `${date}${lunarAria}${count ? `，${count} 项日程，占用 ${occupied} 个时段` : ''}`);
 }
 
 const LUNAR_CAROUSEL_INTERVAL = 3000;
@@ -988,22 +1013,32 @@ function renderCalendar({ animateEvents = false, agendaChanged = false, directio
   $('calendar-page').classList.toggle('week-mode', weekly);
   $('calendar-page').classList.toggle('year-mode', yearly);
   motion.setRegion($('month-content'), !daily && !weekly && !yearly);
-  motion.setRegion(document.querySelector('.agenda-panel'), !daily && !weekly && !yearly);
+  motion.setRegion($('calendar-sidebar'), !daily && !weekly && !yearly);
   motion.setRegion($('week-panel'), weekly);
   motion.setRegion($('year-panel'), yearly);
   document.querySelectorAll('[data-calendar-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.calendarView === calendar.view)));
-  if (renderedEvents !== calendar.events || renderedCategories !== calendar.categories) {
+  if (renderedEvents !== calendar.events || renderedCategories !== calendar.categories ||
+      renderedTasks !== state.tasks || renderedTaskCategories !== state.categories) {
     renderedEvents = calendar.events; renderedCategories = calendar.categories;
+    renderedTasks = state.tasks; renderedTaskCategories = state.categories;
+    // Timed task plans are display entries; task storage remains their only source of truth.
+    const taskEntries = state.tasks.filter(task => task.plannedDate && task.plannedStartTime && task.plannedEndTime).map(task => ({
+      id: `task:${task.id}`, taskId: task.id, title: task.title,
+      date: task.plannedDate, startTime: task.plannedStartTime, endTime: task.plannedEndTime,
+      allDay: false, important: task.important, createdAt: task.createdAt,
+      color: (taskCategoryById(task.categoryId) || UNCATEGORIZED_TASKS).color,
+    }));
+    calendarEntries = [...calendar.events, ...taskEntries];
     calendarEvents = new Map();
-    calendar.events.forEach(event => {
+    calendarEntries.forEach(event => {
       if (!calendarEvents.has(event.date)) calendarEvents.set(event.date, []);
       calendarEvents.get(event.date).push(event);
     });
     calendarEvents.forEach((events, date) => calendarEvents.set(date, dates.sortEvents(events, true)));
   }
   if (!yearly) { yearView.clearRoll(); yearView.resetWheel(); }
-  if (weekly) weekView.render({ date: calendar.date, today, events: calendarEvents, ready: calendar.ready, animateEvents, direction });
-  else if (yearly) yearView.render({ year: Number(calendar.date.slice(0, 4)), today, selected: calendar.date, events: calendarEvents, ready: calendar.ready, direction });
+  if (weekly) weekView.render({ date: calendar.date, today, events: calendarEvents, countdowns, ready: calendar.ready, animateEvents, direction });
+  else if (yearly) yearView.render({ year: Number(calendar.date.slice(0, 4)), today, selected: calendar.date, events: calendarEvents, countdowns, ready: calendar.ready, direction });
   else if (!daily) {
     if (!$('calendar-days').children.length) calendarScroller.reveal(calendar.date, 'month');
     calendarScroller.refresh();
@@ -1012,11 +1047,12 @@ function renderCalendar({ animateEvents = false, agendaChanged = false, directio
   $('agenda-title').textContent = new Intl.DateTimeFormat('zh-CN', {
     month: 'long', day: 'numeric', weekday: 'short',
   }).format(new Date(`${calendar.date}T12:00:00`));
-  const events = dates.sortEvents(calendar.events.filter(event => event.date === calendar.date));
-  motion.updateList($('event-list'), events, renderEvent, event => JSON.stringify([event, categoryById(dates.categoryId(event, calendar.categories))?.color]), {
+  const events = dates.sortEvents(calendarEntries.filter(event => event.date === calendar.date));
+  motion.updateList($('event-list'), events, renderEvent, event => JSON.stringify([event, event.color || categoryById(dates.categoryId(event, calendar.categories))?.color]), {
     layout: animateEvents && !agendaChanged, viewport: document.querySelector('.agenda-panel'),
   });
   $('events-empty').hidden = !calendar.ready || events.length > 0;
+  countdownView.render({ items: countdowns, selected: calendar.date, view: calendar.view, page: currentPage, ready: countdownReady, error: countdownError });
   syncAgendaTools();
   if (currentPage === 'calendar') {
     if (!daily && !weekly && !yearly && agendaChanged && events.length) motion.enter($('event-list'), { y: 4, duration: 180 });
@@ -1062,7 +1098,7 @@ function renderEvent(event) {
   return row;
 }
 function updateAgendaEnded(now = new Date()) {
-  const eventsById = new Map(calendar.events.map(event => [event.id, event]));
+  const eventsById = new Map(calendarEntries.map(event => [event.id, event]));
   for (const row of $('event-list').children) {
     const event = eventsById.get(row.dataset.id);
     if (event) row.classList.toggle('event-ended', isEndedToday(event, now));
@@ -1357,6 +1393,67 @@ async function loadEvents() {
   renderCalendar();
 }
 
+async function loadCountdowns() {
+  countdownReady = false;
+  try {
+    const response = await window.calender.readCountdowns();
+    if (!response.ok) throw new Error(response.error);
+    countdowns = response.items;
+    countdownReady = true;
+    countdownError = '';
+  } catch (error) { countdownError = error.message; }
+  renderCalendar();
+}
+
+function mutateCountdown(command, recordUndo = !['restore', 'replaceAll'].includes(command.type)) {
+  const operation = countdownActionQueue.then(async () => {
+    if (!countdownReady) throw new Error('特殊日尚未加载。');
+    const previous = recordUndo ? structuredClone(countdowns) : null;
+    const response = await window.calender.mutateCountdown(command);
+    if (!response.ok) throw new Error(response.error);
+    countdowns = response.items;
+    renderCalendar();
+    return previous ? pushUndo({ kind: 'countdowns', items: previous }) : null;
+  });
+  countdownActionQueue = operation.catch(() => {});
+  return operation;
+}
+
+function syncCountdownKind() {
+  const countup = $('countdown-kind').value === 'countup';
+  if (countup) $('countdown-repeat').value = 'none';
+  $('countdown-repeat-field').hidden = countup;
+  $('countdown-repeat').disabled = countup;
+  $('countdown-lead-days-field').hidden = countup;
+  $('countdown-lead-days').disabled = countup;
+}
+
+function openCountdownDialog(item = null) {
+  if (!countdownReady || $('countdown-dialog').open) return;
+  editingCountdownId = item?.id || null;
+  $('countdown-form').reset();
+  $('countdown-dialog-title').textContent = item ? '编辑特殊日' : '新建特殊日';
+  $('save-countdown').textContent = item ? '保存' : '添加';
+  $('delete-countdown').hidden = !item;
+  $('countdown-name').value = item?.title || '';
+  dateFields.set('countdown-date', item?.date || calendar.date, item?.dateCalendar);
+  $('countdown-kind').value = item?.kind || 'countdown';
+  $('countdown-repeat').value = item?.repeat || 'none';
+  $('countdown-lead-days').value = item?.leadDays ?? '';
+  $('countdown-follow-theme').checked = !item?.color;
+  $('countdown-color').value = item?.color || window.CalenderTheme.read();
+  $('countdown-pinned').checked = item?.pinned || false;
+  $('countdown-notes').value = item?.notes || '';
+  $('countdown-form-error').textContent = '';
+  syncCountdownKind();
+  $('countdown-dialog').showModal();
+  $('countdown-name').focus();
+}
+
+function setCountdownDialogBusy(busy) {
+  for (const id of ['save-countdown', 'cancel-countdown', 'delete-countdown']) $(id).disabled = busy;
+}
+
 function normalizeTime(value) {
   const cleaned = value.normalize('NFKC').trim();
   const match = cleaned.match(/^(\d{1,2}):(\d{2})$/) || cleaned.match(/^(\d{1,2})(\d{2})$/);
@@ -1373,6 +1470,15 @@ function syncAllDay() {
   $('event-end').required = !allDay;
 }
 
+function editCalendarEntry(id) {
+  const entry = calendarEntries.find(item => item.id === id);
+  if (!entry) return;
+  if (entry.taskId) {
+    const task = state.tasks.find(item => item.id === entry.taskId);
+    if (task) openDialog(task, { focus: 'task-plan-date' });
+  } else openEventDialog(entry);
+}
+
 function openEventDialog(event = null, defaults = {}) {
   if (!calendar.ready) return;
   editingEventId = event?.id || null;
@@ -1386,7 +1492,7 @@ function openEventDialog(event = null, defaults = {}) {
   $('delete-event').disabled = false;
   $('delete-event').setAttribute('aria-label', event ? `删除日程：${event.title}` : '删除日程');
   $('event-title').value = event?.title || '';
-  $('event-date').value = event?.date || defaults.date || calendar.date;
+  dateFields.set('event-date', event?.date || defaults.date || calendar.date, event?.dateCalendar);
   $('event-location').value = event?.location || '';
   $('event-notes').value = event?.notes || '';
   $('event-all-day').checked = event?.allDay ?? defaults.allDay ?? false;
@@ -1429,7 +1535,7 @@ async function undoLast() {
   if (undoBusy) return;
   undoBusy = true;
   try {
-    await Promise.all([actionQueue, eventActionQueue]);
+    await Promise.all([actionQueue, eventActionQueue, countdownActionQueue]);
     const entry = undoStack.pop();
     if (!entry) {
       toast('没有可撤销的操作');
@@ -1437,6 +1543,7 @@ async function undoLast() {
     }
     try {
       if (entry.kind === 'tasks') await mutate({ type: 'replaceAll', tasks: entry.tasks, categories: entry.categories }, false);
+      else if (entry.kind === 'countdowns') await mutateCountdown({ type: 'replaceAll', items: entry.items }, false);
       else await mutateEvent({ type: 'replaceAll', events: entry.events, categories: entry.categories }, false);
       toast('已撤销');
     } catch (error) {
@@ -1468,12 +1575,17 @@ function openDialog(task = null, defaults = {}) {
   $('delete-task').hidden = !task;
   $('delete-task').setAttribute('aria-label', task ? `删除任务：${task.title}` : '删除任务');
   $('task-title').value = task?.title || '';
-  $('task-date').value = task?.dueDate || '';
-  $('task-plan-date').value = task?.plannedDate ?? defaults.plannedDate ?? '';
+  dateFields.set('task-date', task?.dueDate || '', task?.dueCalendar);
+  dateFields.set('task-plan-date', task?.plannedDate ?? defaults.plannedDate ?? '', task?.plannedCalendar);
+  $('task-plan-start').value = task?.plannedStartTime || '';
+  $('task-plan-end').value = task?.plannedEndTime || '';
+  $('task-plan-start-picker').value = $('task-plan-start').value;
+  $('task-plan-end-picker').value = $('task-plan-end').value;
   setTaskCategorySelection('task-category', task ? task.categoryId : defaults.categoryId ?? state.categoryFilter ?? '');
   $('task-important').checked = task?.important || (!task && currentPage === 'tasks' && state.view === 'important');
   $('task-dialog').showModal();
-  $(defaults.focus || 'task-title').focus();
+  if (defaults.focus === 'task-plan-date') dateFields.focus('task-plan-date');
+  else $(defaults.focus || 'task-title').focus();
 }
 
 function setTaskDialogBusy(disabled) {
@@ -1483,6 +1595,7 @@ function setTaskDialogBusy(disabled) {
 
 function setQuickAddDisabled(disabled) {
   for (const id of ['quick-title', 'quick-category', 'quick-date', 'quick-date-button', 'quick-date-picker', 'quick-submit']) $(id).disabled = disabled;
+  dateFields.setDisabled('quick-date', disabled);
 }
 
 function showCreatedTask(task) {
@@ -1540,7 +1653,7 @@ function showPage(page) {
 function updatePage(page) {
   const previous = currentPage;
   if (page !== previous && isDayActive()) {
-    dailyScroll = { date: planView.date, timeline: dayTimeline.scroll.scrollTop, plans: $('day-plans').scrollTop };
+    dailyScroll = { date: planView.date, timeline: dayTimeline.scroll.scrollTop, plans: $('day-task-content').scrollTop };
     if (page === 'calendar') {
       calendar.date = planView.date;
       setCalendarView('day', false);
@@ -1549,6 +1662,7 @@ function updatePage(page) {
   if (page === 'settings' && previous !== 'settings') settingsReturnPage = previous;
   currentPage = page;
   if (page !== 'calendar') {
+    countdownView.setLocation('none');
     calendarScroller.cancelReveal();
     yearView.clearRoll();
     yearView.resetWheel();
@@ -1613,9 +1727,22 @@ $('task-form').addEventListener('submit', async event => {
   try {
     const dueDate = readTaskDate('task-date');
     const plannedDate = readTaskDate('task-plan-date', '计划日期');
+    for (const [id, label] of [['task-plan-start', '计划开始时间'], ['task-plan-end', '计划结束时间']]) {
+      const input = $(id);
+      const normalized = input.value.trim() ? normalizeTime(input.value) : '';
+      if (normalized === null) {
+        input.focus();
+        throw new Error(`${label}格式不正确，请输入 09:30 或 0930。`);
+      }
+      input.value = normalized;
+      $(`${id}-picker`).value = normalized;
+    }
     setTaskDialogBusy(true);
     const created = !editingId;
-    const command = { type: created ? 'create' : 'update', id: editingId, title: $('task-title').value, dueDate, plannedDate, categoryId: $('task-category').value, important: $('task-important').checked };
+    const command = { type: created ? 'create' : 'update', id: editingId, title: $('task-title').value, dueDate, plannedDate,
+      dueCalendar: dateFields.calendar('task-date'), plannedCalendar: dateFields.calendar('task-plan-date'),
+      plannedStartTime: $('task-plan-start').value, plannedEndTime: $('task-plan-end').value,
+      categoryId: $('task-category').value, important: $('task-important').checked };
     await mutate(command);
     $('task-dialog').close();
     if (created && currentPage === 'tasks') showCreatedTask(command);
@@ -1644,11 +1771,12 @@ $('quick-add').addEventListener('submit', async event => {
   let dueDate;
   try { dueDate = readTaskDate('quick-date'); }
   catch (error) { toast(error.message); return; }
-  const command = { type: 'create', title: input.value, dueDate, categoryId: $('quick-category').value, important: state.view === 'important' };
+  const command = { type: 'create', title: input.value, dueDate, dueCalendar: dateFields.calendar('quick-date'), categoryId: $('quick-category').value, important: state.view === 'important' };
   setQuickAddDisabled(true);
   try {
     await mutate(command);
     event.target.reset();
+    dateFields.set('quick-date', '');
     showCreatedTask(command);
     setTaskCategorySelection('quick-category', state.categoryFilter ?? '');
   } catch (error) { toast(error.message); }
@@ -1762,6 +1890,7 @@ $('undo-delete').addEventListener('click', async () => {
       return;
     }
     if (data.kind === 'event') await mutateEvent({ type: 'restore', event: data.event, index: data.index });
+    else if (data.kind === 'countdown') await mutateCountdown({ type: 'restore', item: data.item, index: data.index }, false);
     else await mutate({ type: 'restore', task: data.task, index: data.index });
     removeUndoEntry(data.undoEntry);
     clearTimeout(toastTimer);
@@ -1816,12 +1945,13 @@ $('paste-event').addEventListener('click', pasteEventFromClipboard);
 $('copy-day').addEventListener('click', copyDayToClipboard);
 $('paste-day').addEventListener('click', pasteDayFromClipboard);
 $('event-all-day').addEventListener('change', syncAllDay);
-for (const id of ['event-start', 'event-end']) {
+for (const id of ['event-start', 'event-end', 'task-plan-start', 'task-plan-end']) {
   const input = $(id);
   const picker = $(`${id}-picker`);
+  const error = input.closest('form').querySelector('.form-error');
   input.addEventListener('input', () => {
     picker.value = normalizeTime(input.value) || '';
-    $('event-form-error').textContent = '';
+    error.textContent = '';
   });
   input.addEventListener('blur', () => {
     const normalized = normalizeTime(input.value);
@@ -1831,7 +1961,7 @@ for (const id of ['event-start', 'event-end']) {
   picker.addEventListener('input', () => {
     if (picker.value) {
       input.value = picker.value;
-      $('event-form-error').textContent = '';
+      error.textContent = '';
     }
   });
 }
@@ -1867,7 +1997,7 @@ $('event-form').addEventListener('submit', async event => {
     }
     await mutateEvent({
       type: editingEventId ? 'update' : 'create', id: editingEventId,
-      title: $('event-title').value, date: selectedDate,
+      title: $('event-title').value, date: selectedDate, dateCalendar: dateFields.calendar('event-date'),
       categoryId: $('event-category').value, color: eventColor,
       location: $('event-location').value, notes: $('event-notes').value,
       allDay: $('event-all-day').checked,
@@ -1909,8 +2039,48 @@ $('event-list').addEventListener('click', event => {
   const button = event.target.closest('[data-event-action="edit"]');
   if (!button) return;
   const id = button.closest('.event-row').dataset.id;
-  const item = calendar.events.find(entry => entry.id === id);
-  if (item) openEventDialog(item);
+  editCalendarEntry(id);
+});
+$('countdown-kind').addEventListener('change', syncCountdownKind);
+$('countdown-color').addEventListener('input', () => { $('countdown-follow-theme').checked = false; });
+$('countdown-follow-theme').addEventListener('change', () => {
+  if ($('countdown-follow-theme').checked) $('countdown-color').value = window.CalenderTheme.read();
+});
+$('cancel-countdown').addEventListener('click', () => $('countdown-dialog').close());
+$('countdown-dialog').addEventListener('cancel', event => {
+  if ($('save-countdown').disabled) event.preventDefault();
+});
+$('countdown-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('save-countdown').disabled) return;
+  $('countdown-form-error').textContent = '';
+  setCountdownDialogBusy(true);
+  try {
+    const command = {
+      type: editingCountdownId ? 'update' : 'create', id: editingCountdownId,
+      title: $('countdown-name').value, date: readTaskDate('countdown-date', '日期'), dateCalendar: dateFields.calendar('countdown-date'),
+      kind: $('countdown-kind').value, repeat: $('countdown-repeat').value,
+      leadDays: $('countdown-lead-days').disabled || $('countdown-lead-days').value === '' ? null : $('countdown-lead-days').valueAsNumber,
+      color: $('countdown-follow-theme').checked ? null : $('countdown-color').value,
+      pinned: $('countdown-pinned').checked, notes: $('countdown-notes').value,
+    };
+    await mutateCountdown(command);
+    $('countdown-dialog').close();
+  } catch (error) { $('countdown-form-error').textContent = error.message; }
+  finally { setCountdownDialogBusy(false); }
+});
+$('delete-countdown').addEventListener('click', async () => {
+  const index = countdowns.findIndex(item => item.id === editingCountdownId);
+  const item = countdowns[index];
+  if (!item || $('save-countdown').disabled) return;
+  setCountdownDialogBusy(true);
+  $('countdown-form-error').textContent = '';
+  try {
+    const undoEntry = await mutateCountdown({ type: 'delete', id: item.id });
+    $('countdown-dialog').close();
+    toast('已删除', { kind: 'countdown', item, index, undoEntry });
+  } catch (error) { $('countdown-form-error').textContent = error.message; }
+  finally { setCountdownDialogBusy(false); }
 });
 // The Tab key is intentionally disabled so it cannot move focus or trigger controls.
 document.addEventListener('keydown', event => {
@@ -1972,3 +2142,4 @@ window.addEventListener('focus', updateDate);
 load();
 renderCalendar();
 loadEvents();
+loadCountdowns();

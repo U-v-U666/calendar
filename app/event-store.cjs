@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
-const { validateDate } = require('./store.cjs');
+const { validateDate, validateDateCalendar } = require('./store.cjs');
 const { writeJson } = require('./storage.cjs');
 const { categoryId } = require('./calendar.js');
 const { validateColor: color, validateCategories, saveCategory } = require('./categories.cjs');
@@ -25,6 +25,7 @@ function text(value, maximum, label, required = false) {
 function fields(input) {
   const date = validateDate(input.date);
   if (!date || date < '1900-01-01' || date > '9999-12-31') throw new Error('请选择 1900–9999 年之间的日期。');
+  const dateCalendar = validateDateCalendar(input.dateCalendar, date);
   if (typeof input.allDay !== 'boolean') throw new Error('请选择是否为全天日程。');
   if (input.important !== undefined && typeof input.important !== 'boolean') throw new Error('重要标记格式有误。');
   let startTime = null, endTime = null;
@@ -38,6 +39,7 @@ function fields(input) {
   }
   return {
     title: text(input.title, 200, '活动名称', true), date,
+    ...(dateCalendar ? { dateCalendar } : {}),
     ...(input.categoryId !== undefined ? { categoryId: text(input.categoryId, 64, '种类编号', true) } : {}),
     ...(input.color !== undefined ? { color: input.color === null ? null : color(input.color) } : {}),
     location: text(input.location, 300, '地点'), notes: text(input.notes, 3000, '备注'),
@@ -87,6 +89,7 @@ function coursePlan(current, incoming, semesterId, replace) {
       value.important = before.important;
       if (before.notes !== before.origin.sourceNotes) value.notes = before.notes;
       const after = { ...before, ...value, origin };
+      if (before.date !== after.date && !value.dateCalendar) delete after.dateCalendar;
       if (JSON.stringify(after) === JSON.stringify(before)) { unchanged++; continue; }
       after.updatedAt = now;
       next[next.findIndex(event => event.id === before.id)] = after;
@@ -231,7 +234,12 @@ class EventStore {
         const index = events.findIndex(event => event.id === command.id);
         if (index < 0) throw new Error('这条日程已不存在。');
         if (command.type === 'delete') events.splice(index, 1);
-        else if (command.type === 'update') events[index] = { ...events[index], ...fields(command), updatedAt: new Date().toISOString() };
+        else if (command.type === 'update') {
+          const value = fields(command);
+          const updated = { ...events[index], ...value, updatedAt: new Date().toISOString() };
+          if (!value.dateCalendar && (command.dateCalendar !== undefined || events[index].date !== updated.date)) delete updated.dateCalendar;
+          events[index] = updated;
+        }
         else throw new Error('无效的操作。');
       }
       await this.save(events, categories);

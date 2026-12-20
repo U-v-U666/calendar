@@ -231,12 +231,12 @@
       animation.finished.then(done, done);
     }
 
-    render({ year, today, selected, events, ready, direction = 0 }) {
+    render({ year, today, selected, events, countdowns, ready, direction = 0 }) {
       const yearText = String(year).padStart(4, '0');
       const selectedKey = selected && selected.startsWith(`${yearText}-`) ? selected
         : today.startsWith(`${yearText}-`) ? today : `${yearText}-01-01`;
       const previous = this.rendered;
-      this.rendered = { year, today, events, ready, selectedKey };
+      this.rendered = { year, today, events, countdowns, ready, selectedKey };
       if (!previous || previous.year === year) {
         this.syncPages();
         if (previous && previous.selectedKey !== selectedKey) window.CalenderMotion.animate(this.element.querySelector('.year-day.is-selected'), [{ scale: '.95' }, { scale: '1' }], { duration: 160 }, 'select');
@@ -363,14 +363,14 @@
     }
 
     updatePage(page, selected) {
-      const { today, events, ready } = this.rendered;
+      const { today, events, countdowns, ready } = this.rendered;
       const coverage = themeCoverage();
-      if (page.today !== today || page.events !== events || page.ready !== ready || page.heat !== coverage.key) {
+      if (page.today !== today || page.events !== events || page.countdowns !== countdowns || page.ready !== ready || page.heat !== coverage.key) {
         const currentMonth = today.slice(0, 7);
         for (const section of page.element.querySelectorAll('.year-month')) {
           section.classList.toggle('is-current', section.dataset.yearMonth === currentMonth);
           Array.from(section.querySelector('.year-days').children).forEach((button, index) => {
-            if (button.dataset.yearDate) this.paintDay(button, index, today, selected, events, ready, coverage.palette);
+            if (button.dataset.yearDate) this.paintDay(button, index, today, selected, events, countdowns, ready, coverage.palette);
           });
         }
       } else if (page.selected !== selected) {
@@ -379,7 +379,7 @@
         if (old) this.paintSelection(old, false);
         if (next) this.paintSelection(next, true);
       }
-      Object.assign(page, { today, events, ready, selected, heat: coverage.key });
+      Object.assign(page, { today, events, countdowns, ready, selected, heat: coverage.key });
     }
 
     refreshTheme() {
@@ -407,7 +407,7 @@
       button.setAttribute('aria-pressed', String(selected));
     }
 
-    paintDay(button, index, today, selected, events, ready, palette) {
+    paintDay(button, index, today, selected, events, countdowns, ready, palette) {
       const date = button.dataset.yearDate;
       const { minutes, ratio } = this.dates.dayCoverage(events.get(date) || []);
       const shade = this.dates.coverageShade(ratio, palette);
@@ -426,7 +426,7 @@
       if (date === today) button.setAttribute('aria-current', 'date');
       else button.removeAttribute('aria-current');
       const weekday = WEEKDAYS[index % 7];
-      button.setAttribute('aria-label', minutes
+      window.paintCountdownMarker(button, countdowns, date, minutes
         ? `${date} ${weekday} · 当天日程时长 ${durationLabel(minutes)}，占 16 小时的 ${percentLabel(minutes, ratio)}`
         : `${date} ${weekday} · 当天无日程`);
     }

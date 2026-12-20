@@ -67,25 +67,27 @@ async function main() {
   try {
     let page = await launch();
     const select = date => page.evaluate(date => selectDate(date, false, 'month'), date);
-    const toolbarBounds = () => page.locator('.month-controls button').evaluateAll(buttons =>
+    const toolbarBounds = () => page.locator('#calendar-page .month-controls button:not(#countdown-toolbar)').evaluateAll(buttons =>
       buttons.map(button => {
         const { x, y, width, height } = button.getBoundingClientRect();
         return { id: button.id || button.dataset.calendarView, x, y, width, height };
       }));
-    const block = title => page.locator(`[data-week-event="${id(title)}"]`);
+    const block = title => page.locator(`#week-view [data-week-event="${id(title)}"]`);
     await select('2026-12-16');
     const monthBounds = await toolbarBounds();
-    assert.equal(monthBounds.length, 7);
+    assert.equal(monthBounds.length, 8);
+    assert.equal(await page.locator('#countdown-toolbar').isVisible(), false);
     await page.locator('[data-calendar-view="week"]').click();
     assert.deepEqual(await toolbarBounds(), monthBounds);
+    assert.equal(await page.locator('#countdown-toolbar').isVisible(), true);
     assert.equal(await page.locator('#month-title').innerText(), '2026年12月14日–20日');
     assert.equal(await page.locator('#week-number').innerText(), '第 51 周');
-    assert.equal(await page.locator('.week-day-heading').count(), 7);
-    assert.equal(await page.locator('[data-week-column]').count(), 7);
+    assert.equal(await page.locator('#week-view .week-day-heading').count(), 7);
+    assert.equal(await page.locator('#week-view [data-week-column]').count(), 7);
     assert.equal(await page.locator('#month-content').isVisible(), false);
     assert.equal(await page.locator('.agenda-panel').isVisible(), false);
-    assert.equal(await page.locator('.week-event-allday').count(), 1);
-    const allDayRow = page.locator('.week-allday');
+    assert.equal(await page.locator('#week-view .week-event-allday').count(), 1);
+    const allDayRow = page.locator('#week-view .week-allday');
     assert.equal(await allDayRow.isVisible(), true);
     const appearance = locator => locator.evaluate(element => {
       const style = getComputedStyle(element);
@@ -108,14 +110,14 @@ async function main() {
     assert.equal(await diamond(block('团队分享')), '""');
     assert.equal(await diamond(block('项目讨论')), 'none');
     assert.equal(await block('数据结构与算法').getAttribute('title'), null);
-    const heading = page.locator('[data-week-date="2026-12-17"]');
+    const heading = page.locator('#week-view [data-week-date="2026-12-17"]');
     await heading.click();
     assert.equal(await heading.evaluate(element => element.tabIndex), -1);
-    assert.equal(await page.locator('.week-day-heading:is(.selected, [aria-pressed], button)').count(), 0);
+    assert.equal(await page.locator('#week-view .week-day-heading:is(.selected, [aria-pressed], button)').count(), 0);
     await page.locator('#add-event').click();
     assert.equal(await page.locator('#event-date').inputValue(), '2026-12-16');
     await page.locator('#cancel-event').click();
-    const scroll = page.locator('.week-scroll');
+    const scroll = page.locator('#week-view .week-scroll');
     assert.equal(await scroll.evaluate(element => element.scrollTop), 7 * 40 - 12);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const target of [block('数据结构与算法'), page.locator('#previous-month'), page.locator('#go-today'), page.locator('#add-event')]) {
@@ -129,7 +131,7 @@ async function main() {
     }
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await scroll.evaluate(element => { element.scrollTop = 7 * 40 - 12; });
-    const geometry = await page.locator('.week-event').evaluateAll(elements => elements.map(element => ({
+    const geometry = await page.locator('#week-view .week-event').evaluateAll(elements => elements.map(element => ({
       id: element.dataset.weekEvent, top: element.offsetTop, height: element.offsetHeight,
       left: element.offsetLeft, width: element.offsetWidth, columnHeight: element.parentElement.clientHeight,
     })));
@@ -142,22 +144,22 @@ async function main() {
     const shortA = geometry.find(item => item.id === id('取资料'));
     const shortB = geometry.find(item => item.id === id('发邮件'));
     assert.ok(shortA.left + shortA.width <= shortB.left);
-    const headerBefore = await page.locator('.week-day-header').boundingBox();
-    const allDayBefore = await page.locator('.week-allday').boundingBox();
+    const headerBefore = await page.locator('#week-view .week-day-header').boundingBox();
+    const allDayBefore = await page.locator('#week-view .week-allday').boundingBox();
     await scroll.hover({ position: { x: 180, y: 300 } });
     await page.mouse.wheel(0, 19);
-    await page.waitForFunction(() => document.querySelector('.week-scroll').scrollTop > 7 * 40 - 12);
-    assert.ok(Math.abs((await page.locator('.week-day-header').boundingBox()).y - headerBefore.y) < 1);
-    assert.ok(Math.abs((await page.locator('.week-allday').boundingBox()).y - allDayBefore.y) < 1);
+    await page.waitForFunction(() => document.querySelector('#week-view .week-scroll').scrollTop > 7 * 40 - 12);
+    assert.ok(Math.abs((await page.locator('#week-view .week-day-header').boundingBox()).y - headerBefore.y) < 1);
+    assert.ok(Math.abs((await page.locator('#week-view .week-allday').boundingBox()).y - allDayBefore.y) < 1);
     await scroll.evaluate(element => { element.scrollTop = 7 * 40 - 12; });
 
-    const hourHeight = () => page.locator('.week-time-cell').first().evaluate(element => element.getBoundingClientRect().height);
+    const hourHeight = () => page.locator('#week-view .week-time-cell').first().evaluate(element => element.getBoundingClientRect().height);
     assert.equal(await hourHeight(), 40);
     const zoomPoint = await scroll.boundingBox();
     const anchorY = zoomPoint.y + 300;
     await page.mouse.move(zoomPoint.x + 180, anchorY);
     const anchorHour = () => page.evaluate(y => {
-      const grid = document.querySelector('.week-time-grid').getBoundingClientRect();
+      const grid = document.querySelector('#week-view .week-time-grid').getBoundingClientRect();
       return (y - grid.top) / (grid.height / 24);
     }, anchorY);
     const beforeZoom = await anchorHour();
@@ -172,7 +174,7 @@ async function main() {
     assert.ok(enlargedHour > 40);
     assert.ok(Math.abs(await block('项目讨论').evaluate(element => element.offsetTop) - 9 * enlargedHour) < 1);
     assert.deepEqual(await pageScale(), scaleBefore);
-    assert.ok(Math.abs((await page.locator('.week-day-header').boundingBox()).height - headerBefore.height) < 1);
+    assert.ok(Math.abs((await page.locator('#week-view .week-day-header').boundingBox()).height - headerBefore.height) < 1);
 
     await page.keyboard.down('Control');
     await page.mouse.wheel(0, 40);
@@ -194,8 +196,8 @@ async function main() {
     })), { deltaY, clientY: anchorY });
     await pinchDelta(500);
     assert.equal(await hourHeight(), 20);
-    assert.equal(await page.locator('.week-time-grid').evaluate(element => element.offsetHeight), 24 * 20);
-    const compressed = await page.locator('.week-event').evaluateAll(elements => elements.map(element => ({
+    assert.equal(await page.locator('#week-view .week-time-grid').evaluate(element => element.offsetHeight), 24 * 20);
+    const compressed = await page.locator('#week-view .week-event').evaluateAll(elements => elements.map(element => ({
       height: element.offsetHeight, bottom: element.offsetTop + element.offsetHeight, dayHeight: element.parentElement.clientHeight,
     })));
     assert.ok(compressed.every(event => event.height >= 24 && event.bottom <= event.dayHeight));
@@ -234,7 +236,7 @@ async function main() {
     assert.equal(await stripe('项目讨论'), '#ce6d8e');
     assert.equal(await page.locator('[data-calendar-view="week"]').getAttribute('aria-pressed'), 'true');
 
-    const tenOClock = page.locator('[data-new-date="2026-12-16"][data-hour="10"]');
+    const tenOClock = page.locator('#week-view [data-new-date="2026-12-16"][data-hour="10"]');
     await tenOClock.click({ position: { x: 35, y: 12 } });
     assert.equal(await page.locator('#event-start').inputValue(), '10:00');
     await page.locator('#cancel-event').click();
@@ -245,17 +247,17 @@ async function main() {
     await page.locator('#event-title').fill('新建周日程');
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
-    await page.locator('.week-event-name').getByText('新建周日程', { exact: true }).waitFor();
-    await page.locator('[data-new-all-day="2026-12-17"]').click();
+    await page.locator('#week-view .week-event-name').getByText('新建周日程', { exact: true }).waitFor();
+    await page.locator('#week-view [data-new-all-day="2026-12-17"]').click();
     assert.equal(await page.locator('#event-all-day').isChecked(), true);
     assert.equal(await page.locator('#event-date').inputValue(), '2026-12-17');
     await page.locator('#event-title').fill('全天安排');
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
-    assert.equal(await page.locator('.week-event-allday').count(), 2);
-    assert.equal(await page.locator('.week-event-allday').getByText('全天安排').count(), 1);
+    assert.equal(await page.locator('#week-view .week-event-allday').count(), 2);
+    assert.equal(await page.locator('#week-view .week-event-allday').getByText('全天安排').count(), 1);
 
-    const slot = page.locator('[data-new-date="2026-12-16"][data-hour="9"]');
+    const slot = page.locator('#week-view [data-new-date="2026-12-16"][data-hour="9"]');
     await slot.focus();
     await slot.press('ArrowRight');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.newDate), '2026-12-17');
@@ -264,10 +266,10 @@ async function main() {
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#event-start').inputValue(), '10:00');
     await page.locator('#cancel-event').click();
-    await page.locator('[data-new-date="2026-12-20"][data-hour="9"]').focus();
+    await page.locator('#week-view [data-new-date="2026-12-20"][data-hour="9"]').focus();
     await page.keyboard.press('ArrowRight');
     assert.equal(await page.evaluate(() => document.activeElement.dataset.newDate), '2026-12-21');
-    const crowdedAllDay = page.locator('.week-allday-cell').filter({ has: page.locator('[data-new-all-day="2026-12-21"]') });
+    const crowdedAllDay = page.locator('#week-view .week-allday-cell').filter({ has: page.locator('[data-new-all-day="2026-12-21"]') });
     const allDayLayout = await crowdedAllDay.evaluate(element => ({
       height: element.clientHeight, contentHeight: element.scrollHeight,
       eventHeights: [...element.querySelectorAll('.week-event-allday')].map(event => event.offsetHeight),
@@ -286,14 +288,14 @@ async function main() {
     assert.equal(await page.locator('#month-title').innerText(), '2026年12月28日–2027年1月3日');
     assert.equal(await allDayRow.isVisible(), false, 'A week with no all-day events has no all-day row.');
     await select('1900-01-01');
-    assert.equal(await page.locator('.week-now').count(), 0);
+    assert.equal(await page.locator('#week-view .week-now').count(), 0);
     assert.equal(await page.locator('#previous-month').isDisabled(), true);
     await select('9999-12-31');
     assert.equal(await page.locator('#next-month').isDisabled(), true);
-    assert.equal(await page.locator('.week-day-heading:empty').count(), 2);
+    assert.equal(await page.locator('#week-view .week-day-heading:empty').count(), 2);
     await page.locator('#go-today').click();
-    assert.equal(await page.locator('.week-day-heading.is-today[aria-current="date"]').count(), 1);
-    const nowLine = page.locator('.week-day-column.is-today .week-now');
+    assert.equal(await page.locator('#week-view .week-day-heading.is-today[aria-current="date"]').count(), 1);
+    const nowLine = page.locator('#week-view .week-day-column.is-today .week-now');
     assert.equal(await nowLine.count(), 1);
     await page.evaluate(() => weekView.updateTime(new Date(2026, 11, 18, 10, 30)));
     assert.equal(await nowLine.evaluate(el => el.offsetTop), 10.5 * 40);
@@ -319,8 +321,8 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(850, 640));
     await page.waitForFunction(() => innerWidth === 850);
     const fits = await page.evaluate(() => {
-      const scroll = document.querySelector('.week-scroll');
-      const slots = [...document.querySelectorAll('[data-week-column]')].map(element => element.getBoundingClientRect());
+      const scroll = document.querySelector('#week-view .week-scroll');
+      const slots = [...document.querySelectorAll('#week-view [data-week-column]')].map(element => element.getBoundingClientRect());
       return document.documentElement.scrollWidth <= innerWidth && scroll.scrollWidth <= scroll.clientWidth &&
         slots.length === 7 && slots.every(box => box.width > 75 && box.right <= innerWidth);
     });
@@ -359,7 +361,7 @@ async function main() {
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
     assert.equal(await stripe('项目讨论'), '#745122');
     await select('2026-12-17');
-    assert.equal(await page.locator('.week-event-allday').getByText('全天安排').count(), 1);
+    assert.equal(await page.locator('#week-view .week-event-allday').getByText('全天安排').count(), 1);
     const saved = await new EventStore(dataDirectory).read();
     assert.equal(saved.length, fixtures.length + 2);
     assert.equal(saved.filter(event => event.origin?.kind === 'nju').length, 1);

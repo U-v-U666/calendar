@@ -158,3 +158,34 @@ test('completing an unplanned task on a selected date matches scheduling it ther
   await assert.rejects(data.mutate({ type: 'toggle', id: pending.id, plannedDate: '2026-02-30' }));
   assert.equal((await data.read()).find(task => task.id === pending.id).completed, false);
 });
+
+test('timed task plans persist, validate both times, and follow task moves and undo', async () => {
+  const data = await store();
+  const fields = { title: '写报告', dueDate: '2026-12-25', plannedDate: '2026-12-21', plannedStartTime: '09:30', plannedEndTime: '11:00' };
+  const [task] = await data.mutate({ type: 'create', ...fields });
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [task]);
+  const before = await fs.readFile(data.file, 'utf8');
+  for (const invalid of [
+    { plannedDate: '' }, { plannedStartTime: '' }, { plannedEndTime: '' },
+    { plannedStartTime: '24:00' }, { plannedEndTime: '11:60' },
+    { plannedEndTime: '09:30' }, { plannedEndTime: '08:00' },
+  ]) {
+    await assert.rejects(data.mutate({ type: 'update', id: task.id, ...fields, ...invalid }));
+  }
+  assert.equal(await fs.readFile(data.file, 'utf8'), before);
+  const [moved] = await data.mutate({ type: 'schedule', id: task.id, plannedDate: '2026-12-22' });
+  assert.deepEqual(moved, { ...task, plannedDate: '2026-12-22' });
+  const [dateOnly] = await data.mutate({ type: 'update', id: task.id, ...fields, plannedStartTime: '', plannedEndTime: '' });
+  assert.equal(dateOnly.plannedDate, fields.plannedDate);
+  assert.equal(dateOnly.plannedStartTime, undefined);
+  assert.equal(dateOnly.plannedEndTime, undefined);
+  await data.mutate({ type: 'replaceAll', tasks: [moved] });
+  const [unplanned] = await data.mutate({ type: 'schedule', id: task.id, plannedDate: '' });
+  assert.equal(unplanned.plannedDate, '');
+  assert.equal(unplanned.plannedStartTime, undefined);
+  assert.equal(unplanned.plannedEndTime, undefined);
+  // Restoring a deletion and undoing a change retain the task's own time range.
+  await data.mutate({ type: 'delete', id: task.id });
+  await data.mutate({ type: 'restore', task: moved });
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [moved]);
+});
