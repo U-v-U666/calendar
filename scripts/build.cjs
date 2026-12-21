@@ -7,6 +7,7 @@ const { promisify } = require('node:util');
 const { setTimeout: delay } = require('node:timers/promises');
 const { replaceExeIcon } = require('./set-exe-icon.cjs');
 const { generateIcons } = require('./make-icon.cjs');
+const { buildTouchpad } = require('./build-touchpad.cjs');
 const runFile = promisify(execFile);
 
 async function checksum(file) {
@@ -29,6 +30,7 @@ async function needsCopy(source, destination) {
 
 async function build() {
   const root = path.resolve(__dirname, '..');
+  await buildTouchpad();
   await generateIcons();
   const executable = require('electron');
   const target = path.join(root, 'release', 'Calender');
@@ -83,7 +85,10 @@ async function build() {
   }
   const appDirectory = path.join(target, 'resources', 'app');
   await fs.mkdir(appDirectory, { recursive: true });
-  await fs.cp(path.join(root, 'app'), path.join(appDirectory, 'app'), { recursive: true });
+  await fs.cp(path.join(root, 'app'), path.join(appDirectory, 'app'), {
+    recursive: true,
+    filter: source => path.basename(source) !== 'touchpad-contact.exe',
+  });
   const { name, productName, version, main, description } = require('../package.json');
   await fs.writeFile(path.join(appDirectory, 'package.json'), JSON.stringify({ name, productName, version, main, description }, null, 2));
   await fs.copyFile(path.join(root, 'README.md'), path.join(target, '使用说明.md'));

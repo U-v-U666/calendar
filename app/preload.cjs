@@ -1,11 +1,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('calender', {
+  exportBackup: () => ipcRenderer.invoke('backup:export'),
   read: () => ipcRenderer.invoke('tasks:read'),
   mutate: command => ipcRenderer.invoke('tasks:mutate', command),
   readEvents: () => ipcRenderer.invoke('events:read'),
   mutateEvent: command => ipcRenderer.invoke('events:mutate', command),
   readCountdowns: () => ipcRenderer.invoke('countdowns:read'),
+  onTouchpadPhase: callback => {
+    ipcRenderer.on('touchpad:phase', (_event, phase) => callback(phase));
+  },
   mutateCountdown: command => ipcRenderer.invoke('countdowns:mutate', command),
   njuStatus: () => ipcRenderer.invoke('nju:status'),
   njuCatalog: () => ipcRenderer.invoke('nju:catalog'),

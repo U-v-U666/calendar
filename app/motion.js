@@ -20,8 +20,11 @@
   function clearRegionTransition(entry) {
     if (regionTransition !== entry) return;
     regionTransition = null;
-    entry.region.classList.remove('motion-region');
+    entry.region.classList.remove('motion-region', 'motion-slide');
     document.documentElement.style.removeProperty('--region-fade-duration');
+    document.documentElement.style.removeProperty('--region-slide-x');
+    document.documentElement.style.removeProperty('--region-slide-y');
+    document.documentElement.style.removeProperty('--region-slide-ease');
   }
 
   function stopRegionTransition() {
@@ -30,9 +33,10 @@
     entry.transition.skipTransition();
     clearRegionTransition(entry);
     runRegionUpdates(entry);
+    entry.drag?.abort();
   }
 
-  function crossfade(region, update, duration = 180) {
+  function crossfade(region, update, duration = 180, direction = 0, axis = 'x') {
     if (!enabled() || !document.startViewTransition) {
       stopRegionTransition();
       update();
@@ -42,7 +46,7 @@
     // The incoming snapshot is live. Further selections in the same region
     // can update it while the original outgoing frame continues fading.
     const active = regionTransition;
-    if (active?.region.contains(region)) {
+    if (!direction && !active?.direction && active?.region.contains(region)) {
       if (active.pending) {
         const next = { region, update };
         if (active.pending.at(-1)?.region === region) active.pending[active.pending.length - 1] = next;
@@ -55,10 +59,12 @@
     stopRegionTransition();
     if (region.closest('[hidden]')) { update(); return; }
 
-    const entry = { region, pending: [{ region, update }], transition: null };
+    const entry = { region, pending: [{ region, update }], transition: null, direction };
     regionTransition = entry;
     region.classList.add('motion-region');
+    region.classList.toggle('motion-slide', Boolean(direction));
     document.documentElement.style.setProperty('--region-fade-duration', `${duration}ms`);
+    if (direction) document.documentElement.style.setProperty(`--region-slide-${axis}`, `${Math.sign(direction) * 100}%`);
     entry.transition = document.startViewTransition(() => runRegionUpdates(entry));
     // Skipping an obsolete snapshot rejects ready, but still runs the update.
     entry.transition.ready.catch(() => {});
@@ -69,6 +75,71 @@
     });
   }
 
+  function dragPages(region, update, rollback, commit, direction, axis = 'x') {
+    cancelWithin(region);
+    crossfade(region, () => { update(); cancelWithin(region); }, 1000, direction, axis);
+    const entry = regionTransition;
+    let progress = 0, decision = null, done = false, slides = null;
+    const complete = () => {
+      if (done) return;
+      done = true;
+      if (decision === true) commit();
+      else rollback();
+    };
+    const apply = () => {
+      if (slides && !done) for (const animation of slides) animation.currentTime = progress * 1000;
+    };
+    const settle = () => {
+      if (!slides || done || decision === null) return;
+      const destination = decision ? 1 : 0;
+      const distance = Math.abs(destination - progress);
+      const duration = Math.max(140, Math.min(260, 160 + distance * 100));
+      for (const animation of slides) {
+        const incoming = animation.animationName === 'region-slide-in';
+        const position = value => direction * (incoming ? 1 - value : -value) * 100;
+        const transform = value => `translate${axis === 'y' ? 'Y' : 'X'}(${position(value)}%)`;
+        animation.effect.setKeyframes([
+          { transform: transform(progress) },
+          { transform: transform(destination) },
+        ]);
+        animation.effect.updateTiming({ duration, easing, fill: 'both' });
+        animation.currentTime = 0;
+        animation.play();
+      }
+    };
+    const handle = {
+      preparing: Boolean(entry && entry.region === region),
+      ready: null,
+      move(value) { if (decision === null) { progress = Math.max(0, Math.min(.999, value)); apply(); } },
+      settle(value) {
+        if (done || decision !== null) return;
+        decision = value;
+        if (!entry || entry.region !== region) complete();
+        else settle();
+      },
+      cancel() {
+        if (done) return;
+        if (decision !== true) decision = false;
+        if (regionTransition === entry) stopRegionTransition();
+        else complete();
+      },
+      abort: complete,
+    };
+    if (!entry || entry.region !== region) { handle.ready = Promise.resolve(); return handle; }
+    entry.drag = handle;
+    document.documentElement.style.setProperty('--region-slide-ease', 'linear');
+    handle.ready = entry.transition.ready.then(() => {
+      handle.preparing = false;
+      if (done) return;
+      slides = document.getAnimations().filter(animation =>
+        animation.animationName === 'region-slide-in' || animation.animationName === 'region-slide-out');
+      for (const animation of slides) animation.pause();
+      apply();
+      settle();
+    }, () => { handle.preparing = false; if (!done) complete(); });
+    entry.transition.finished.then(complete, complete);
+    return handle;
+  }
 
   function cancel(element, channel = 'motion') {
     animations.get(element)?.get(channel)?.cancel();
@@ -380,5 +451,5 @@
     play(container, before, { animateLayout });
   }
 
-  window.CalenderMotion = { enabled, animate, cancel, cancelWithin, crossfade, enter, pulse, setRegion, capture, play, updateList, prepareCurtain, playCurtain };
+  window.CalenderMotion = { enabled, animate, cancel, cancelWithin, crossfade, finishRegion: stopRegionTransition, dragPages, enter, pulse, setRegion, capture, play, updateList, prepareCurtain, playCurtain };
 })();

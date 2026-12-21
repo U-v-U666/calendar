@@ -16,6 +16,8 @@ async function main() {
   const store = new TaskStore(dataDirectory);
   const [unplanned] = await store.mutate({ type: 'create', title: '学习强化学习', dueDate, categoryId: 'task-study' });
   const [backlog] = await store.mutate({ type: 'create', title: '准备汇报', dueDate, categoryId: 'task-work' });
+  const poolDueDate = dates.shiftDay(target, 2);
+  const [poolDue] = await store.mutate({ type: 'create', title: '准备答辩', dueDate: poolDueDate, categoryId: 'task-study' });
   await store.mutate({ type: 'create', title: '阅读论文', categoryId: 'task-study' });
   await store.mutate({ type: 'create', title: '整理笔记', plannedDate: today, categoryId: 'task-work' });
   await store.mutate({ type: 'create', title: '收拾书桌', plannedDate: today, categoryId: 'task-life' });
@@ -72,6 +74,20 @@ async function main() {
     await page.locator('[data-plan-view="day"]').click();
     assert.equal(await page.locator('#plan-page #day-panel #plan-day-detail').count(), 1);
     await page.locator('#day-timeline .week-event-name').getByText('小组讨论', { exact: true }).waitFor();
+    const remainingAt = (due, base) => {
+      const days = (Date.parse(due) - Date.parse(base)) / 86400000;
+      return days < 0 ? `逾期 ${-days} 天` : days === 0 ? '今天到期' : `剩 ${days} 天`;
+    };
+    const poolDueRow = () => page.locator(`#plan-pool-list [data-id="${poolDue.id}"]`);
+    const poolDueRemaining = () => poolDueRow().locator('.task-remaining').textContent();
+    assert.equal(await dayTask().locator('.task-remaining').textContent(), remainingAt(dueDate, target));
+    assert.equal(await poolDueRemaining(), remainingAt(poolDueDate, target));
+    for (let offset = 1; offset <= 3; offset++) {
+      await page.locator('#plan-next').click();
+      assert.equal(await poolDueRemaining(), remainingAt(poolDueDate, dates.shiftDay(target, offset)));
+    }
+    for (let offset = 0; offset < 3; offset++) await page.locator('#plan-previous').click();
+    assert.equal(await poolDueRemaining(), remainingAt(poolDueDate, target));
     await page.locator('[data-page="calendar"]').click();
     await page.locator('#calendar-page #day-panel').waitFor();
     assert.equal(await page.locator('#plan-day-detail').getAttribute('data-plan-drop'), target);

@@ -1,5 +1,3 @@
-const { randomUUID } = require('node:crypto');
-
 function validateColor(value) {
   if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error('请选择有效的颜色。');
   return value.toLowerCase();
@@ -21,7 +19,7 @@ function validateCategories(items, allowEmpty = false) {
   return categories;
 }
 
-function saveCategory(categories, command, allowEmpty = false) {
+function saveCategory(categories, command, allowEmpty = false, randomUUID = () => globalThis.crypto.randomUUID()) {
   const category = { id: command.id ?? randomUUID(), name: command.name, color: command.color };
   const next = [...categories];
   if (command.id == null) next.push(category);

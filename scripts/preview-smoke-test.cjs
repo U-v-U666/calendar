@@ -1,0 +1,71 @@
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { once } = require('node:events');
+const { startPreview } = require('./preview-mobile.cjs');
+const { buildMobile } = require('./build-mobile.cjs');
+
+async function main() {
+  const root = path.resolve(__dirname, '..');
+  await fs.mkdir(path.join(root, '.test-data'), { recursive: true });
+  const fixture = await fs.mkdtemp(path.join(root, '.test-data', 'preview-'));
+  await fs.cp(path.join(root, 'app'), path.join(fixture, 'app'), { recursive: true });
+  await fs.cp(path.join(root, 'mobile', 'src'), path.join(fixture, 'mobile', 'src'), { recursive: true });
+  await fs.copyFile(path.join(root, 'mobile', 'repository.cjs'), path.join(fixture, 'mobile', 'repository.cjs'));
+  const preview = await startPreview({ root: fixture, port: 0 });
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    const context = await browser.newContext({ viewport: { width: 393, height: 852 }, colorScheme: 'light' });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const connected = page.waitForResponse(response => response.url().endsWith('/__preview_events'));
+    await page.goto(preview.url);
+    await connected;
+    await page.locator('#content').waitFor({ state: 'visible' });
+    await page.locator('#next-month').click();
+    const month = await page.locator('#month-title').innerText();
+    const date = await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date');
+    await page.locator('[data-page="tasks"]').click();
+    await page.locator('[data-filter="all"]').click();
+    await page.locator('#task-search').fill('预览保留搜索');
+    const navigation = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
+    await fs.appendFile(path.join(fixture, 'mobile', 'src', 'styles.css'), '\n:root { --bg: #123456; }\n');
+    await navigation;
+    await page.locator('#tasks-page').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() === '#123456');
+    assert.equal(await page.locator('#task-search').inputValue(), '预览保留搜索');
+    assert.equal(await page.locator('[data-filter="all"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('#add-task').click();
+    await page.locator('#record-title').fill('编辑中的内容');
+    const built = once(preview.events, 'built');
+    const htmlFile = path.join(fixture, 'mobile', 'src', 'index.html');
+    await fs.writeFile(htmlFile, (await fs.readFile(htmlFile, 'utf8')).replace('<h1>任务清单</h1>', '<h1>任务列表</h1>'));
+    await built;
+    await page.waitForTimeout(250);
+    assert.equal(await page.locator('#editor').isVisible(), true);
+    assert.equal(await page.locator('#record-title').inputValue(), '编辑中的内容');
+    const afterClose = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
+    await page.locator('#close-editor').click();
+    await afterClose;
+    await page.locator('#tasks-page').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#tasks-page h1').innerText(), '任务列表');
+    await page.locator('[data-page="calendar"]').click();
+    assert.equal(await page.locator('#month-title').innerText(), month);
+    assert.equal(await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date'), date);
+    assert.deepEqual(errors, []);
+    await buildMobile({ root: fixture });
+    const production = await fs.readFile(path.join(fixture, 'mobile', 'dist', 'app.js'), 'utf8');
+    assert.ok(!production.includes('calender:preview-reload'));
+    assert.ok(!production.includes('calender-preview-view'));
+    const productionHtml = await fs.readFile(path.join(fixture, 'mobile', 'dist', 'index.html'), 'utf8');
+    assert.ok(!productionHtml.includes('__preview_reload'));
+    console.log('Preview passed: saved CSS/HTML reload automatically, page/date/filter/search persist, open forms wait, and APK assets exclude preview code.');
+  } finally {
+    if (browser) await browser.close();
+    await preview.close();
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

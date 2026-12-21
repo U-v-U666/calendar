@@ -106,6 +106,8 @@
       if (!this.data) return;
       const { ready, tasks, today, taskError } = this.data;
       const dailyMode = this.view === 'day';
+      // 日视图的剩余天数以当前选中的日期为基准，其它视图仍按系统今天计算。
+      const remainingBase = dailyMode ? this.date : today;
       this.paintHeader();
       this.get('plan-load-error').hidden = dailyMode || !taskError;
       this.get('plan-load-error-message').textContent = taskError || '';
@@ -145,8 +147,8 @@
       this.get('plan-pool-count').textContent = ready ? unplanned.length : '';
       this.get('plan-day-empty').hidden = !ready || daily.length > 0;
       this.get('plan-pool-empty').hidden = !ready || unplanned.length > 0;
-      this.motion.updateList(this.get('plan-day-list'), daily, (task, previous) => this.taskRow(task, previous, false), task => JSON.stringify([task, this.taskCategory(task.categoryId), today]));
-      this.motion.updateList(this.get('plan-pool-list'), unplanned, (task, previous) => this.taskRow(task, previous, true), task => JSON.stringify([task, this.taskCategory(task.categoryId), today, this.date]));
+      this.motion.updateList(this.get('plan-day-list'), daily, (task, previous) => this.taskRow(task, previous, false, remainingBase), task => JSON.stringify([task, this.taskCategory(task.categoryId), today, remainingBase]));
+      this.motion.updateList(this.get('plan-pool-list'), unplanned, (task, previous) => this.taskRow(task, previous, true, remainingBase), task => JSON.stringify([task, this.taskCategory(task.categoryId), today, this.date, remainingBase]));
 
       this.updatePriority();
     }
@@ -255,8 +257,8 @@
       return item;
     }
 
-    taskRow(task, previous, pool) {
-      const row = this.renderTask(task, previous);
+    taskRow(task, previous, pool, baseDate) {
+      const row = this.renderTask(task, previous, baseDate);
       if (!previous) {
         row.classList.replace('task-row', 'plan-task-row');
         row.draggable = true;

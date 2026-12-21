@@ -4,3 +4,12 @@ release/
 .test-data/
 test-results/
 *.log
+mobile/dist/
+mobile/.preview/
+android/.gradle/
+android/.idea/
+android/local.properties
+android/**/build/
+.android-tools/
+app/native/touchpad-contact.exe
+app/native/touchpad-gesture.exe

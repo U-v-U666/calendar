@@ -31,7 +31,6 @@
       this.hourHeight = DEFAULT_HOUR_HEIGHT;
       this.element.style.setProperty('--week-hour-height', `${this.hourHeight}px`);
       this.timedDays = [];
-      // Chromium delivers touchpad pinch gestures as wheel events with ctrlKey set.
       this.scroll.addEventListener('wheel', event => this.zoom(event), { passive: false });
       element.addEventListener('click', event => {
         const button = event.target.closest('button');
@@ -92,7 +91,6 @@
         const button = day.buttons.get(event.id);
         if (!button) continue;
         button.classList.toggle('day-event-ended', isToday && minutes >= minutesOf(event.endTime));
-        button.classList.toggle('day-event-active', isToday && minutes >= minutesOf(event.startTime) && minutes < minutesOf(event.endTime));
       }
     }
 
@@ -175,6 +173,7 @@
 
     render({ date, today, events, countdowns = NO_COUNTDOWNS, ready, animateEvents = false, direction = 0 }) {
       const motion = window.CalenderMotion;
+      this.viewDate = date;
       const week = this.singleDay ? date : this.dates.startOfWeek(date);
       const previous = this.rendered;
       if (previous?.week === week && previous.today === today && previous.events === events && previous.countdowns === countdowns && previous.ready === ready) {

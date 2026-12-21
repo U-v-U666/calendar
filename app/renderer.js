@@ -97,6 +97,13 @@ const planView = new window.CalenderPlanView({
   onDayToday: () => dayTimeline.revealTime(),
 });
 let currentPage = 'calendar';
+let calendarPreview = null;
+const calendarSwipe = new window.CalenderSwipe({
+  element: document, viewport: $('calendar-content'),
+  context: () => currentPage === 'calendar' && calendar.ready && !document.querySelector('dialog[open]') ? calendar.view : '',
+  onPreview: (direction, axis) => previewCalendarPage(direction, axis),
+});
+window.calender.onTouchpadPhase(phase => calendarSwipe.onTouchpadPhase(phase));
 let dailyScroll = null;
 let settingsReturnPage = 'calendar';
 let editingEventId = null;
@@ -266,8 +273,8 @@ async function pasteDayFromClipboard() {
 }
 
 // Compare calendar dates in UTC so a local daylight-saving change cannot shift the countdown.
-function deadlineDays(date) {
-  return date ? (Date.parse(date) - Date.parse(today)) / 86400000 : null;
+function deadlineDays(date, base = today) {
+  return date ? (Date.parse(date) - Date.parse(base)) / 86400000 : null;
 }
 
 function taskGroup(task) {
@@ -631,12 +638,75 @@ function renderPlan() {
   }
 }
 
-function dueLabel(task) {
-  const days = deadlineDays(task.dueDate);
+function dueLabel(task, baseDate = today) {
+  const days = deadlineDays(task.dueDate, baseDate);
   if (task.completed || days === null) return { text: '—', className: '' };
   if (days < 0) return { text: `逾期 ${-days} 天`, className: 'overdue' };
   if (days === 0) return { text: '今天到期', className: 'near' };
   return { text: `剩 ${days} 天`, className: days <= 2 ? 'near' : '' };
+}
+
+const expandedNoteKeys = new Set();
+let noteFoldSequence = 0;
+
+function paintNoteFold(fold, expanded) {
+  fold.classList.toggle('is-expanded', expanded);
+  const summary = fold.querySelector('.note-toggle');
+  if (!summary) return;
+  summary.setAttribute('aria-expanded', String(expanded));
+  summary.setAttribute('aria-label', `${expanded ? '收起' : '展开'}备注：${fold.dataset.noteTitle || ''}`);
+}
+
+function syncNoteFoldState(fold) {
+  const expanded = fold.open;
+  const key = fold.dataset.noteKey;
+  if (key) {
+    if (expanded) expandedNoteKeys.add(key); else expandedNoteKeys.delete(key);
+  }
+  paintNoteFold(fold, expanded);
+}
+
+function createNoteFold({ kind, id, title, text, noteClass }) {
+  const fold = document.createElement('details');
+  fold.className = `note-fold ${noteClass}-fold`;
+  fold.dataset.noteFold = '';
+  const key = `${kind}:${id}`;
+  fold.dataset.noteKey = key;
+  fold.dataset.noteTitle = title;
+  const summary = document.createElement('summary');
+  summary.className = 'note-toggle';
+  summary.textContent = '备注';
+  summary.setAttribute('aria-controls', `note-content-${++noteFoldSequence}`);
+  const content = document.createElement('span');
+  content.className = 'note-content';
+  content.id = summary.getAttribute('aria-controls');
+  const body = document.createElement('span');
+  body.className = 'note-body';
+  const note = document.createElement('span');
+  note.className = `${noteClass} note-text`;
+  note.textContent = text;
+  body.append(note);
+  content.append(body);
+  fold.append(summary, content);
+  fold.open = expandedNoteKeys.has(key);
+  paintNoteFold(fold, fold.open);
+  fold.addEventListener('toggle', () => syncNoteFoldState(fold));
+  summary.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    fold.open = !fold.open;
+    syncNoteFoldState(fold);
+  });
+  return fold;
+}
+
+function syncTaskNoteFold(container, task) {
+  container.querySelector(':scope > .note-fold')?.remove();
+  if (!task.notes) {
+    expandedNoteKeys.delete(`task:${task.id}`);
+    return;
+  }
+  container.append(createNoteFold({ kind: 'task', id: task.id, title: task.title, text: task.notes, noteClass: 'task-notes' }));
 }
 
 function paintTaskCompletion(row, completed, title) {
@@ -646,13 +716,13 @@ function paintTaskCompletion(row, completed, title) {
   toggle.setAttribute('aria-label', `${completed ? '恢复待办' : '完成任务'}：${title}`);
 }
 
-function renderTask(task, previous) {
+function renderTask(task, previous, baseDate = today) {
   const row = previous || document.createElement('article');
   if (!previous) {
     row.className = 'task-row';
     row.dataset.id = task.id;
     row.dataset.taskMotion = `task:${task.id}`;
-    row.innerHTML = `<button type="button" class="task-check" data-action="toggle">${icon('check')}</button><span class="task-text"><span class="task-title"></span><span class="task-category-tag" hidden><span></span></span></span><span class="task-plan-meta"></span><span class="task-meta"></span><span class="task-remaining"></span><div class="task-actions"><button type="button" class="task-edit" data-action="edit" title="编辑任务">${icon('edit')}</button><button type="button" class="star-button" data-action="star">${icon('star')}</button></div>`;
+    row.innerHTML = `<button type="button" class="task-check" data-action="toggle">${icon('check')}</button><div class="task-text"><span class="task-title"></span><span class="task-category-tag" hidden><span></span></span></div><span class="task-plan-meta"></span><span class="task-meta"></span><span class="task-remaining"></span><div class="task-actions"><button type="button" class="task-edit" data-action="edit" title="编辑任务">${icon('edit')}</button><button type="button" class="star-button" data-action="star">${icon('star')}</button></div>`;
   }
   paintTaskCompletion(row, task.completed, task.title);
   row.querySelector('.task-title').textContent = task.title;
@@ -674,11 +744,12 @@ function renderTask(task, previous) {
   date.textContent = formatTaskDate(task.dueDate);
   date.classList.toggle('is-empty', !task.dueDate);
   date.title = task.dueDate || '无截止日期';
-  const due = dueLabel(task);
+  const due = dueLabel(task, baseDate);
   const remaining = row.querySelector('.task-remaining');
   remaining.textContent = due.text;
   remaining.className = `task-remaining${due.className ? ` ${due.className}` : ''}${due.text === '—' ? ' is-empty' : ''}`;
   row.querySelector('[data-action="edit"]').setAttribute('aria-label', `编辑任务：${task.title}`);
+  syncTaskNoteFold(row.querySelector('.task-text'), task);
   const star = row.querySelector('[data-action="star"]');
   star.classList.toggle('starred', task.important);
   star.setAttribute('aria-label', task.important ? '取消重要标记' : '标记为重要');
@@ -694,7 +765,7 @@ function renderRecentTask(task, previous) {
     row.dataset.id = task.id;
     row.dataset.taskMotion = `recent:${task.id}`;
     row.setAttribute('role', 'listitem');
-    row.innerHTML = `<button type="button" class="recent-task-check" data-action="toggle">${icon('check')}</button><span class="recent-task-text"><span class="recent-task-title"></span><span class="task-category-tag" hidden><span></span></span></span><time class="recent-task-time"></time>`;
+    row.innerHTML = `<button type="button" class="recent-task-check" data-action="toggle">${icon('check')}</button><div class="recent-task-text"><span class="recent-task-title"></span><span class="task-category-tag" hidden><span></span></span></div><time class="recent-task-time"></time>`;
   }
   paintTaskCompletion(row, task.completed, task.title);
   row.querySelector('.recent-task-title').textContent = task.title;
@@ -714,11 +785,12 @@ function renderRecentTask(task, previous) {
   time.title = new Date(task.completedAt).toLocaleString('zh-CN', { hour12: false });
   const toggle = row.querySelector('[data-action="toggle"]');
   toggle.title = '恢复待办';
+  syncTaskNoteFold(row.querySelector('.recent-task-text'), task);
   return row;
 }
 
 function recentTaskSignature(task) {
-  return JSON.stringify([task.id, task.title, task.completedAt, task.categoryId, taskCategoryById(task.categoryId)?.color || '', today]);
+  return JSON.stringify([task.id, task.title, task.notes || '', task.completedAt, task.categoryId, taskCategoryById(task.categoryId)?.color || '', today]);
 }
 
 function renderRecentCompleted({ layout = true } = {}) {
@@ -788,6 +860,13 @@ function goToCountdownDate(date) {
 }
 
 function renderMonthHeading() {
+  if (calendarPreview) {
+    $('month-title').textContent = calendarPreview.heading[0];
+    $('week-number').textContent = calendarPreview.heading[1];
+    $('previous-month').disabled = calendarPreview.controls[0];
+    $('next-month').disabled = calendarPreview.controls[1];
+    return;
+  }
   $('week-number').hidden = !['day', 'week'].includes(calendar.view);
   if (calendar.view === 'day') {
     const [year, month, day] = calendar.date.split('-').map(Number);
@@ -825,6 +904,7 @@ function renderMonthHeading() {
 
 function setCalendarView(view, notify = true) {
   if (!['day', 'month', 'week', 'year'].includes(view)) return;
+  calendarSwipe.reset();
   const update = () => {
     if (calendar.view === view) return;
     calendarScroller.cancelReveal();
@@ -842,23 +922,67 @@ function setCalendarView(view, notify = true) {
   else update();
 }
 
-function navigateCalendar(direction) {
-  if (calendar.view === 'day') { selectDate(dates.shiftDay(calendar.date, direction), false, 'nearest', { direction }); return; }
-  if (calendar.view === 'month') { navigateMonth(direction); return; }
-  if (calendar.view === 'year') {
-    const target = dates.shiftYear(calendar.date, direction);
-    if (target) selectDate(target, false, 'nearest', { direction });
-    return;
+function calendarTarget(direction) {
+  let target;
+  if (calendar.view === 'day') target = dates.shiftDay(calendar.date, direction);
+  else if (calendar.view === 'year') target = dates.shiftYear(calendar.date, direction);
+  else if (calendar.view === 'month') {
+    const [year, month] = calendar.date.split('-').map(Number);
+    const [viewYear, viewMonth] = calendar.month.split('-').map(Number);
+    target = dates.shiftMonth(calendar.date, (viewYear - year) * 12 + viewMonth - month + direction);
+  } else if (dates.shiftDay(dates.startOfWeek(calendar.date), direction * 7)) {
+    target = dates.shiftDay(calendar.date, direction * 7) || (direction > 0 ? '9999-12-31' : '1900-01-01');
   }
-  if (!dates.shiftDay(dates.startOfWeek(calendar.date), direction * 7)) return;
-  selectDate(dates.shiftDay(calendar.date, direction * 7) || (direction > 0 ? '9999-12-31' : '1900-01-01'), false, 'nearest', { direction });
+  return target;
 }
 
-function navigateMonth(direction) {
-  const [year, month] = calendar.date.split('-').map(Number);
-  const [viewYear, viewMonth] = calendar.month.split('-').map(Number);
-  const offset = (viewYear - year) * 12 + viewMonth - month + direction;
-  selectDate(dates.shiftMonth(calendar.date, offset), false, 'month', { animate: true, direction });
+function navigateCalendar(direction) {
+  calendarSwipe.reset();
+  const target = calendarTarget(direction);
+  if (target) selectDate(target, false, calendar.view === 'month' ? 'month' : 'nearest', { animate: true, direction });
+}
+
+function previewCalendarPage(direction, axis = 'x') {
+  motion.finishRegion();
+  const target = calendarTarget(direction);
+  if (!target) return null;
+  calendarScroller.cancelReveal();
+  yearView.clearRoll();
+  yearView.resetWheel();
+  const region = $('calendar-content');
+  const previous = { date: calendar.date, month: calendar.month };
+  const heading = [$('month-title').textContent, $('week-number').textContent];
+  const controls = [$('previous-month').disabled, $('next-month').disabled];
+  const preview = { heading, controls };
+  calendarPreview = preview;
+  const selectors = ['.calendar-viewport', '.week-scroll', '.week-allday-cell', '.year-view:not([inert])', '.day-task-content', '.agenda-panel', '.countdown-content'];
+  const positions = selectors.flatMap(selector => Array.from(region.querySelectorAll(selector), (element, index) =>
+    ({ selector, index, top: element.scrollTop, left: element.scrollLeft })));
+  const monthIndex = Math.floor(calendarScroller.viewport.scrollTop / calendarScroller.rowHeight);
+  const monthAnchor = calendarScroller.grid.children[monthIndex]?.dataset.week;
+  const monthOffset = calendarScroller.viewport.scrollTop - monthIndex * calendarScroller.rowHeight;
+  return motion.dragPages(region, () => {
+    selectDate(target, false, calendar.view === 'month' ? 'month' : 'nearest');
+  }, () => {
+    if (calendarPreview === preview) calendarPreview = null;
+    calendar.month = previous.month;
+    selectDate(previous.date, false, calendar.view === 'month' ? 'keep' : 'nearest');
+    for (const { selector, index, top, left } of positions) {
+      const element = region.querySelectorAll(selector)[index];
+      if (element) { element.scrollTop = top; element.scrollLeft = left; }
+    }
+    if (calendar.view === 'month' && monthAnchor) {
+      const index = Array.from(calendarScroller.grid.children).findIndex(row => row.dataset.week === monthAnchor);
+      if (index >= 0) calendarScroller.viewport.scrollTop = index * calendarScroller.rowHeight + monthOffset;
+      calendar.month = previous.month;
+      calendarScroller.month = previous.month;
+      calendarScroller.refresh();
+    }
+    renderMonthHeading();
+  }, () => {
+    if (calendarPreview === preview) calendarPreview = null;
+    renderMonthHeading();
+  }, direction, axis);
 }
 
 const clockLabel = hour => `${String(hour).padStart(2, '0')}:00`;
@@ -1080,19 +1204,27 @@ function renderEvent(event) {
   row.querySelector('.event-title').textContent = event.title;
   const content = row.querySelector('.event-content');
   const foldCourseNotes = event.origin?.kind === 'nju' && event.notes === event.origin.sourceNotes;
-  for (const [field, className] of [['location', 'event-location'], ['notes', 'event-notes']]) {
-    if (!event[field]) continue;
-    const detail = document.createElement('span');
-    detail.className = className; detail.textContent = event[field];
-    if (field === 'notes' && foldCourseNotes) {
+  if (event.location) {
+    const location = document.createElement('span');
+    location.className = 'event-location'; location.textContent = event.location;
+    content.append(location);
+  }
+  if (event.notes) {
+    if (foldCourseNotes) {
       const extra = document.createElement('details');
       extra.className = 'event-extra';
       const summary = document.createElement('summary');
       summary.textContent = '课程信息';
       summary.setAttribute('aria-label', `${event.title}的课程信息`);
+      const detail = document.createElement('span');
+      detail.className = 'event-notes'; detail.textContent = event.notes;
       extra.append(summary, detail);
       row.querySelector('.event-body').append(extra);
-    } else content.append(detail);
+    } else {
+      content.append(createNoteFold({ kind: 'event', id: event.id, title: event.title, text: event.notes, noteClass: 'event-notes' }));
+    }
+  } else {
+    expandedNoteKeys.delete(`event:${event.id}`);
   }
   row.querySelector('.event-edit').setAttribute('aria-label', `编辑日程：${event.title}`);
   return row;
@@ -1575,6 +1707,7 @@ function openDialog(task = null, defaults = {}) {
   $('delete-task').hidden = !task;
   $('delete-task').setAttribute('aria-label', task ? `删除任务：${task.title}` : '删除任务');
   $('task-title').value = task?.title || '';
+  $('task-notes').value = task?.notes || '';
   dateFields.set('task-date', task?.dueDate || '', task?.dueCalendar);
   dateFields.set('task-plan-date', task?.plannedDate ?? defaults.plannedDate ?? '', task?.plannedCalendar);
   $('task-plan-start').value = task?.plannedStartTime || '';
@@ -1739,7 +1872,8 @@ $('task-form').addEventListener('submit', async event => {
     }
     setTaskDialogBusy(true);
     const created = !editingId;
-    const command = { type: created ? 'create' : 'update', id: editingId, title: $('task-title').value, dueDate, plannedDate,
+    const command = { type: created ? 'create' : 'update', id: editingId, title: $('task-title').value, notes: $('task-notes').value,
+      dueDate, plannedDate,
       dueCalendar: dateFields.calendar('task-date'), plannedCalendar: dateFields.calendar('task-plan-date'),
       plannedStartTime: $('task-plan-start').value, plannedEndTime: $('task-plan-end').value,
       categoryId: $('task-category').value, important: $('task-important').checked };

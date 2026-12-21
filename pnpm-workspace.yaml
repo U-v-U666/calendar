@@ -1,2 +1,4 @@
 minimumReleaseAgeExclude:
   - electron@45.8.0
+allowBuilds:
+  esbuild: true

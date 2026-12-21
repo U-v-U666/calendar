@@ -1,0 +1,6 @@
+{
+  "appId": "com.calender.app",
+  "appName": "Calender",
+  "webDir": "mobile/dist",
+  "android": { "allowMixedContent": false, "backgroundColor": "#f5f7f3" }
+}

@@ -2,11 +2,11 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function writeJson(file, data) {
+async function writeJson(file, data, { compact = false } = {}) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp`;
   try {
-    await fs.writeFile(temporary, JSON.stringify(data, null, 2), { encoding: 'utf8', flush: true });
+    await fs.writeFile(temporary, JSON.stringify(data, null, compact ? undefined : 2), { encoding: 'utf8', flush: true });
     // File scanners on Windows can briefly lock a recently written file.
     const waits = [25, 50, 100, 200, 400, 800];
     for (let attempt = 0; ; attempt++) {

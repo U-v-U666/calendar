@@ -92,11 +92,20 @@ async function main() {
     await page.waitForFunction(before => document.getElementById('month-title').textContent !== before, monthBeforeScroll);
     assert.equal(await page.locator('#agenda-title').innerText(), agendaBeforeScroll);
     const scrolledMonth = await page.locator('#month-title').innerText();
-    const calendarTop = await viewport.evaluate(element => element.scrollTop);
+    // Buffer trimming changes scrollTop without moving the date visible to the user.
+    const visiblePosition = element => {
+      const rows = Array.from(element.querySelectorAll('.calendar-week'));
+      const height = rows[0].getBoundingClientRect().height;
+      const index = Math.floor(element.scrollTop / height);
+      return { week: rows[index].dataset.week, offset: element.scrollTop - index * height };
+    };
+    const calendarPosition = await viewport.evaluate(visiblePosition);
     await page.locator('.agenda-panel').hover();
     await page.mouse.wheel(0, 450);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.equal(await viewport.evaluate(element => element.scrollTop), calendarTop);
+    const positionAfterAgendaWheel = await viewport.evaluate(visiblePosition);
+    assert.equal(positionAfterAgendaWheel.week, calendarPosition.week);
+    assert.ok(Math.abs(positionAfterAgendaWheel.offset - calendarPosition.offset) < 1);
     await viewport.hover();
     await page.mouse.wheel(0, -viewportHeight * 1.5);
     await page.waitForFunction(before => document.getElementById('month-title').textContent !== before, scrolledMonth);
@@ -202,7 +211,14 @@ async function main() {
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
     await page.locator('.event-title').getByText('项目讨论').waitFor();
+    const initialEventFold = page.locator('.event-row').filter({ hasText: '项目讨论' }).locator('.note-fold');
+    assert.equal(await initialEventFold.locator('.note-content').isVisible(), false);
+    assert.equal(await initialEventFold.locator('.note-toggle').innerText(), '备注');
+    await initialEventFold.locator('.note-toggle').click();
+    await initialEventFold.locator('.note-content').waitFor({ state: 'visible' });
     assert.equal(await page.locator('.event-notes').innerText(), '带上设计草稿\n确认下一步安排');
+    await initialEventFold.locator('.note-toggle').click();
+    await initialEventFold.locator('.note-content').waitFor({ state: 'hidden' });
     await page.locator('#add-event').click();
     await page.locator('#event-title').fill('家庭聚会');
     await page.locator('#event-start').fill('08:30');
@@ -327,6 +343,26 @@ async function main() {
     await page.mouse.move(titleInputBox.x + titleInputBox.width - 10, titleInputBox.y + titleInputBox.height / 2, { steps: 5 });
     await page.mouse.up();
     assert.ok(await page.locator('#event-title').evaluate(input => input.selectionEnd > input.selectionStart), 'Input text should remain selectable.');
+    await page.locator('#event-notes').fill('第一行备注用于测试收起状态下的一行摘要显示，内容需要足够长以便换行。\n第二行继续补充说明。\n第三行展示更多细节。\n第四行完整内容。');
+    await page.locator('#save-event').click();
+    await page.locator('#event-dialog').waitFor({ state: 'hidden' });
+    const eventNoteFold = discussion.locator('.note-fold');
+    const eventNoteToggle = eventNoteFold.locator('.note-toggle');
+    assert.equal(await eventNoteToggle.isVisible(), true);
+    assert.equal(await eventNoteToggle.innerText(), '备注');
+    assert.equal(await eventNoteToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await eventNoteFold.locator('.note-content').isVisible(), false);
+    await eventNoteToggle.click();
+    await eventNoteFold.locator('.note-content').waitFor({ state: 'visible' });
+    assert.equal(await eventNoteToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await eventNoteToggle.getAttribute('aria-label'), '收起备注：项目讨论');
+    assert.equal(await eventNoteFold.locator('.note-content').isVisible(), true);
+    assert.equal(await eventNoteFold.locator('.event-notes').innerText(), '第一行备注用于测试收起状态下的一行摘要显示，内容需要足够长以便换行。\n第二行继续补充说明。\n第三行展示更多细节。\n第四行完整内容。');
+    await eventNoteToggle.click();
+    await eventNoteFold.locator('.note-content').waitFor({ state: 'hidden' });
+    assert.equal(await eventNoteToggle.getAttribute('aria-expanded'), 'false');
+    await discussion.locator('.event-edit').click();
+    await page.locator('#event-dialog').waitFor({ state: 'visible' });
     await page.locator('#event-notes').fill('');
     await page.locator('#save-event').click();
     await page.locator('#event-dialog').waitFor({ state: 'hidden' });
@@ -378,9 +414,11 @@ async function main() {
     await screenshot(page, 'empty.png');
 
     const holdPress = async (locator, left = false) => {
+      // Settle prior FLIP/curtain transitions before measuring a held press target.
+      await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
       await locator.scrollIntoViewIfNeeded();
       const bounds = await locator.boundingBox();
-      await page.mouse.move(bounds.x + (left ? 2 : bounds.width / 2), bounds.y + bounds.height / 2);
+      await locator.hover({ position: { x: left ? 2 : bounds.width / 2, y: bounds.height / 2 } });
       await page.mouse.down();
       await page.waitForTimeout(180);
       await page.mouse.up();
@@ -394,6 +432,7 @@ async function main() {
     await page.keyboard.press('Control+n');
     assert.equal(await page.locator('#delete-task').isVisible(), false);
     await page.locator('#task-title').fill('读完《小王子》的最后一章');
+    await page.locator('#task-notes').fill('先读封面和目录');
     await page.locator('#task-important').check();
     const today = await page.evaluate(() => {
       const d = new Date();
@@ -418,9 +457,17 @@ async function main() {
     await holdPress(page.locator('.task-edit svg'));
     assert.equal(await page.locator('#delete-task').isVisible(), true);
     await page.locator('#task-title').fill('读书 20 分钟，留一点时间给自己');
+    assert.equal(await page.locator('#task-notes').inputValue(), '先读封面和目录');
     await page.locator('#save-task').click();
     await page.locator('#task-dialog').waitFor({ state: 'hidden' });
     await page.locator('.task-title').getByText('读书 20 分钟，留一点时间给自己').waitFor();
+    const renamedTask = page.locator('.task-row').filter({ hasText: '读书 20 分钟，留一点时间给自己' });
+    assert.equal(await renamedTask.locator('.note-content').isVisible(), false);
+    await renamedTask.locator('.note-toggle').click();
+    await renamedTask.locator('.note-content').waitFor({ state: 'visible' });
+    assert.equal(await renamedTask.locator('.task-notes').innerText(), '先读封面和目录');
+    await renamedTask.locator('.note-toggle').click();
+    await renamedTask.locator('.note-content').waitFor({ state: 'hidden' });
 
     await page.locator('[data-view="all"]').click();
     await page.locator('#search').fill('工作');
@@ -467,6 +514,20 @@ async function main() {
     await page.locator('[data-page="tasks"]').click();
     assert.equal(await page.locator('.task-row').count(), 4);
     await page.locator('.task-title').getByText('读书 20 分钟，留一点时间给自己').waitFor();
+    const notedTask = page.locator('.task-row').filter({ hasText: '读书 20 分钟，留一点时间给自己' });
+    assert.equal(await notedTask.locator('.note-toggle').isVisible(), true);
+    assert.equal(await notedTask.locator('.note-toggle').innerText(), '备注');
+    assert.equal(await notedTask.locator('.note-content').isVisible(), false);
+    await notedTask.locator('.note-toggle').click();
+    await notedTask.locator('.note-content').waitFor({ state: 'visible' });
+    assert.equal(await notedTask.locator('.task-notes').innerText(), '先读封面和目录');
+    await notedTask.locator('[data-action="edit"]').click();
+    await page.locator('#task-dialog').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#task-notes').inputValue(), '先读封面和目录');
+    await page.locator('#task-notes').fill('');
+    await page.locator('#save-task').click();
+    await page.locator('#task-dialog').waitFor({ state: 'hidden' });
+    assert.equal(await notedTask.locator('.task-notes').isVisible(), false);
     assert.equal(await page.locator('.starred').count(), 1);
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(850, 640));
     await screenshot(page, 'compact.png');
@@ -639,6 +700,26 @@ async function main() {
     assert.equal(await taskRow('整理课程材料').evaluate(row => row.style.getPropertyValue('--stripe')), '#39999d');
     await page.locator(`[data-task-category="${readingTaskCategory}"]`).click();
     assert.equal(await taskRow('阅读论文').locator('.task-category-tag').innerText(), '阅读');
+    await taskRow('阅读论文').locator('[data-action="edit"]').click();
+    await page.locator('#task-dialog').waitFor({ state: 'visible' });
+    await page.locator('#task-notes').fill('第一条长备注用于测试收起时的一行摘要显示，内容需要足够长以便换行。\n第二条补充说明。\n第三条展示更多细节。\n第四条完整内容。');
+    await page.locator('#save-task').click();
+    await page.locator('#task-dialog').waitFor({ state: 'hidden' });
+    const taskNoteFold = taskRow('阅读论文').locator('.note-fold');
+    const taskNoteToggle = taskNoteFold.locator('.note-toggle');
+    assert.equal(await taskNoteToggle.isVisible(), true);
+    assert.equal(await taskNoteToggle.innerText(), '备注');
+    assert.equal(await taskNoteToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await taskNoteFold.locator('.note-content').isVisible(), false);
+    await taskNoteToggle.click();
+    await taskNoteFold.locator('.note-content').waitFor({ state: 'visible' });
+    assert.equal(await taskNoteToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await taskNoteToggle.getAttribute('aria-label'), '收起备注：阅读论文');
+    assert.equal(await taskNoteFold.locator('.note-content').isVisible(), true);
+    assert.equal(await taskNoteFold.locator('.task-notes').innerText(), '第一条长备注用于测试收起时的一行摘要显示，内容需要足够长以便换行。\n第二条补充说明。\n第三条展示更多细节。\n第四条完整内容。');
+    await taskNoteToggle.click();
+    await taskNoteFold.locator('.note-content').waitFor({ state: 'hidden' });
+    assert.equal(await taskNoteToggle.getAttribute('aria-expanded'), 'false');
     assert.deepEqual(errors, []);
     console.log('PASS: continuous wheel/precision scrolling, month/year transitions, date limits, daily events, time input, edit/delete/undo, tasks, restart persistence, compact layout.');
   } finally {

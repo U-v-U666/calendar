@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session, dialog } = require('electron');
 const path = require('node:path');
 const { mkdirSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -6,6 +6,9 @@ const { TaskStore } = require('./store.cjs');
 const { EventStore } = require('./event-store.cjs');
 const { CountdownStore } = require('./countdown-store.cjs');
 const { NjuImporter } = require('./nju-importer.cjs');
+const { createBackup } = require('./core/backup.cjs');
+const { writeJson } = require('./storage.cjs');
+const { observeTouchpad } = require('./touchpad.cjs');
 
 const dataDirectory = process.env.CALENDER_DATA_DIR || (app.isPackaged
   ? path.join(path.dirname(process.execPath), 'data')
@@ -41,6 +44,7 @@ function createWindow() {
     },
   });
   mainWindow.loadFile(page);
+  observeTouchpad(mainWindow);
   njuImporter = new NjuImporter({
     BrowserWindow, session, parent: mainWindow, eventStore,
     notify: state => { if (!mainWindow.isDestroyed()) mainWindow.webContents.send('nju:state', state); },
@@ -76,6 +80,28 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     nativeTheme.themeSource = 'system';
     Menu.setApplicationMenu(null);
+    ipcMain.handle('backup:export', async event => {
+      trusted(event);
+      try {
+        const [tasks, events] = await Promise.all([store.read(), eventStore.read()]);
+        const backup = await createBackup({
+          tasks: { version: 1, tasks, categories: store.categories },
+          events: { version: 1, events, categories: eventStore.categories },
+        });
+        const result = await dialog.showSaveDialog(mainWindow, {
+          title: '导出日程与任务备份',
+          defaultPath: path.join(app.getPath('documents'), `Calender-${new Date().toISOString().slice(0, 10)}.json`),
+          filters: [{ name: 'Calender JSON 备份', extensions: ['json'] }],
+        });
+        if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+        const destination = path.resolve(result.filePath).toLowerCase();
+        if ([store.file, eventStore.file, countdownStore.file].some(file => path.resolve(file).toLowerCase() === destination)) {
+          throw new Error('请选择数据文件之外的位置保存备份，避免覆盖正在使用的记录。');
+        }
+        await writeJson(result.filePath, backup, { compact: true });
+        return { ok: true, canceled: false };
+      } catch (error) { return { ok: false, error: error.message }; }
+    });
     ipcMain.handle('tasks:read', async event => {
       trusted(event);
       try { return { ok: true, tasks: await store.read(), categories: store.categories }; }

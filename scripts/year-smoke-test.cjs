@@ -289,21 +289,22 @@ async function main() {
     assert.equal((await info('2026-03-10')).minutes, '960');
     assert.equal(await day(todayKey).evaluate(el => el.classList.contains('is-selected')), true);
 
-    // 窄窗口下改为 3 列且不产生横向溢出。
+    // 窄窗口仍应显示完整的十二个月，不出现整页滚动条。
     await page.setViewportSize({ width: 850, height: 640 });
     const narrow = await page.evaluate(() => {
       const view = document.querySelector('.year-view');
       const active = document.querySelector('#year-view');
       active.scrollTop = 0;
       const columns = getComputedStyle(active.querySelector('.year-months')).gridTemplateColumns.split(' ').length;
-      return { columns, overflowX: view.scrollWidth > view.clientWidth + 1 };
+      const bounds = active.getBoundingClientRect();
+      return { columns, overflowX: view.scrollWidth > view.clientWidth + 1,
+        overflowY: active.scrollHeight > active.clientHeight + 1,
+        complete: [...active.querySelectorAll('.year-month')].every(month => month.getBoundingClientRect().bottom <= bounds.bottom) };
     });
-    assert.equal(narrow.columns, 3);
+    assert.equal(narrow.columns, 4);
     assert.equal(narrow.overflowX, false);
-    assert.deepEqual((await wheel([120])).prevented, [false]);
-    await page.locator('#year-view').evaluate(view => { view.scrollTop = view.scrollHeight; });
-    assert.equal((await wheel([120])).year, 2026, 'Reaching the edge during the same gesture must not turn.');
-    await waitGestureDone();
+    assert.equal(narrow.overflowY, false);
+    assert.equal(narrow.complete, true);
     assert.equal((await wheel([120])).year, 2027);
     await waitRollDone();
     assert.equal(await page.locator('#year-view').evaluate(view => view.scrollTop), 0);

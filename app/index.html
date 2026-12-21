@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css">
   <script src="app-icon.js" defer></script>
   <script src="theme.js" defer></script>
+  <script src="desktop-backup.js" defer></script>
   <script src="motion.js" defer></script>
   <script src="calendar.js" defer></script>
   <script src="lunar.js" defer></script>
@@ -15,6 +16,7 @@
   <script src="date-fields.js" defer></script>
   <script src="holidays.js" defer></script>
   <script src="calendar-scroll.js" defer></script>
+  <script src="calendar-swipe.js" defer></script>
   <script src="week-view.js" defer></script>
   <script src="year-view.js" defer></script>
   <script src="plan-view.js" defer></script>
@@ -263,6 +265,12 @@
               <input type="color" id="theme-color" aria-label="自定义主题色" title="自定义主题色">
             </div>
           </section>
+          <section class="settings-section" aria-labelledby="backup-settings-title">
+            <header class="settings-section-head"><h2 id="backup-settings-title">日程与任务备份</h2></header>
+            <p>导出日程、任务及各自分类，传到安卓手机后可在“设置 → 从电脑导入”中选择。此备份不包含特殊日和外观设置。</p>
+            <button id="export-mobile-backup" type="button" class="secondary-button">导出备份到手机</button>
+            <p id="backup-export-status" role="status" hidden></p>
+          </section>
           <section class="settings-section" aria-labelledby="nju-settings-title">
             <header class="settings-section-head">
               <h2 id="nju-settings-title">南大课表</h2>
@@ -465,6 +473,8 @@
           </div>
         </div>
       </div>
+      <label class="field-label" for="task-notes">备注</label>
+      <textarea id="task-notes" class="text-field" maxlength="3000" rows="3"></textarea>
       <label class="important-field"><input id="task-important" type="checkbox">重要</label>
       <p id="form-error" class="form-error" role="alert"></p>
       <div class="dialog-footer">

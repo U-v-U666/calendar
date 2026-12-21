@@ -111,7 +111,8 @@ async function main() {
     assert.equal(await diamond(block('项目讨论')), 'none');
     assert.equal(await block('数据结构与算法').getAttribute('title'), null);
     const heading = page.locator('#week-view [data-week-date="2026-12-17"]');
-    await heading.click();
+    // Playwright locator clicks scroll sticky headers into view; use the DOM click to keep the scroll offset.
+    await heading.evaluate(element => element.click());
     assert.equal(await heading.evaluate(element => element.tabIndex), -1);
     assert.equal(await page.locator('#week-view .week-day-heading:is(.selected, [aria-pressed], button)').count(), 0);
     await page.locator('#add-event').click();
@@ -284,6 +285,76 @@ async function main() {
     assert.equal(await page.locator('#month-title').innerText(), '2026年12月14日–20日');
     await page.locator('#next-month').click();
     assert.equal(await page.locator('#month-title').innerText(), '2026年12月21日–27日');
+
+    assert.equal(await scroll.evaluate(element => getComputedStyle(element).touchAction), 'pan-y');
+    const touch = await page.context().newCDPSession(page);
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    // The renderer drops touch input until the emulation setting reaches it.
+    await page.waitForFunction(() => navigator.maxTouchPoints > 0);
+    await page.waitForTimeout(150);
+    const swipe = async (dx, dy = 0, fingers = 2) => {
+      const box = await scroll.boundingBox();
+      const start = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 3) };
+      const points = progress => Array.from({ length: fingers }, (_, index) => ({
+        x: Math.round(start.x + (index - (fingers - 1) / 2) * 64 + dx * progress),
+        y: Math.round(start.y + dy * progress),
+        id: index + 1,
+      }));
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(0) });
+      for (let step = 1; step <= 6; step++) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(step / 6) });
+      }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await page.waitForFunction(() => !document.querySelector('.motion-region'));
+    };
+    const weekTitle = () => page.locator('#month-title').innerText();
+    const selectedDate = () => page.evaluate(() => calendar.date);
+    await select('2026-12-23');
+    await swipe(-240);
+    await page.waitForFunction(() => document.querySelector('#month-title').textContent === '2026年12月28日–2027年1月3日');
+    assert.equal(await selectedDate(), '2026-12-30', 'A swipe keeps the selected weekday.');
+    await swipe(240);
+    await page.waitForFunction(() => document.querySelector('#month-title').textContent === '2026年12月21日–27日');
+    assert.equal(await selectedDate(), '2026-12-23');
+    await swipe(-30);
+    await swipe(0, 140);
+    await swipe(-140, 0, 1);
+    await swipe(-120, 140);
+    assert.equal(await weekTitle(), '2026年12月21日–27日', 'Only a deliberate two-finger horizontal swipe turns the week.');
+    assert.equal(await selectedDate(), '2026-12-23');
+    assert.equal(await page.locator('#event-dialog').isVisible(), false, 'A swipe does not open a slot editor.');
+    await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await touch.detach();
+
+    // Touchpad two-finger horizontal swipes arrive as horizontal wheel deltas.
+    const wheelSwipe = deltas => scroll.evaluate((element, deltas) => {
+      for (const [deltaX, deltaY] of deltas) {
+        element.dispatchEvent(new WheelEvent('wheel', { deltaX, deltaY, bubbles: true, cancelable: true }));
+      }
+    }, deltas);
+    await wheelSwipe([[30, 0]]);
+    assert.equal(await weekTitle(), '2026年12月21日–27日', 'A short horizontal scroll does not turn the week.');
+    await page.waitForTimeout(180);
+    await wheelSwipe([[80, 0], [80, 0], [80, 0], [120, 0], [80, 0]]);
+    await page.waitForFunction(() => document.querySelector('#month-title').textContent === '2026年12月28日–2027年1月3日');
+    assert.equal(await selectedDate(), '2026-12-30', 'Touchpad momentum does not turn past one week.');
+    await page.waitForTimeout(180);
+    await wheelSwipe([[-80, 0], [-80, 0], [-80, 0]]);
+    await page.waitForFunction(() => document.querySelector('#month-title').textContent === '2026年12月21日–27日');
+    assert.equal(await selectedDate(), '2026-12-23');
+    await page.waitForTimeout(180);
+    await wheelSwipe([[0, 60], [10, 40]]);
+    assert.equal(await weekTitle(), '2026年12月21日–27日', 'Vertical wheel input keeps scrolling the timeline.');
+    await page.waitForTimeout(180);
+    await scroll.hover({ position: { x: 180, y: 300 } });
+    await page.mouse.wheel(100, 0);
+    await page.mouse.wheel(100, 0);
+    await page.waitForFunction(() => document.querySelector('#month-title').textContent === '2026年12月28日–2027年1月3日');
+    await page.waitForTimeout(180);
+    await page.mouse.wheel(-100, 0);
+    await page.mouse.wheel(-100, 0);
+    await page.waitForFunction(() => document.querySelector('#month-title').textContent === '2026年12月21日–27日');
+    await page.waitForTimeout(180);
     await select('2026-12-31');
     assert.equal(await page.locator('#month-title').innerText(), '2026年12月28日–2027年1月3日');
     assert.equal(await allDayRow.isVisible(), false, 'A week with no all-day events has no all-day row.');

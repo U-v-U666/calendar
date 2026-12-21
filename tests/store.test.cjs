@@ -82,13 +82,61 @@ test('inconsistent completion timestamps are rejected on load', async () => {
 
 test('legacy tasks load as unclassified and can be categorized without changing their existing fields', async () => {
   const data = await store();
-  const { categoryId, plannedDate, ...legacy } = (await data.mutate({ type: 'create', title: '旧任务', dueDate: '2026-12-19', important: true }))[0];
+  const { categoryId, plannedDate, notes, ...legacy } = (await data.mutate({ type: 'create', title: '旧任务', dueDate: '2026-12-19', important: true }))[0];
   await fs.writeFile(data.file, JSON.stringify({ version: 1, tasks: [legacy] }));
   const reopened = new TaskStore(path.dirname(data.file));
-  assert.deepEqual(await reopened.read(), [{ ...legacy, categoryId: '', plannedDate: '' }]);
+  assert.deepEqual(await reopened.read(), [{ ...legacy, notes: '', categoryId: '', plannedDate: '' }]);
   const study = reopened.categories.find(item => item.name === '学习');
   await reopened.mutate({ type: 'update', id: legacy.id, title: legacy.title, dueDate: legacy.dueDate, important: true, categoryId: study.id });
-  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [{ ...legacy, categoryId: study.id, plannedDate: '' }]);
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [{ ...legacy, notes: '', categoryId: study.id, plannedDate: '' }]);
+});
+
+test('task notes persist independently, survive unrelated mutations, and can be edited or cleared', async () => {
+  const data = await store();
+  const [first] = await data.mutate({ type: 'create', title: '带备注', notes: '  第一行\n第二行  ', dueDate: '2026-12-22' });
+  assert.equal(first.notes, '第一行\n第二行');
+  const [second] = await data.mutate({ type: 'create', title: '另一条', notes: '只属于另一条' });
+  assert.equal(second.notes, '只属于另一条');
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), [second, first]);
+
+  await data.mutate({ type: 'star', id: first.id });
+  await data.mutate({ type: 'toggle', id: first.id });
+  await data.mutate({ type: 'schedule', id: first.id, plannedDate: '2026-12-21' });
+  let tasks = await data.read();
+  assert.equal(tasks.find(task => task.id === first.id).notes, '第一行\n第二行');
+  assert.equal(tasks.find(task => task.id === second.id).notes, '只属于另一条');
+
+  let [updated] = (await data.mutate({ type: 'update', id: first.id, title: first.title, dueDate: first.dueDate, important: true, notes: ' 更新后的备注 ' })).filter(task => task.id === first.id);
+  assert.equal(updated.notes, '更新后的备注');
+  assert.equal(updated.plannedDate, '2026-12-21');
+  assert.equal((await data.read()).find(task => task.id === second.id).notes, '只属于另一条');
+
+  [updated] = (await data.mutate({ type: 'update', id: second.id, title: second.title, notes: '   \n ' })).filter(task => task.id === second.id);
+  assert.equal(updated.notes, '');
+
+  const beforeDelete = (await data.read()).find(task => task.id === first.id);
+  await data.mutate({ type: 'delete', id: first.id });
+  await data.mutate({ type: 'restore', task: beforeDelete, index: 0 });
+  assert.equal((await data.read()).find(task => task.id === first.id).notes, '更新后的备注');
+  assert.deepEqual(await new TaskStore(path.dirname(data.file)).read(), await data.read());
+});
+
+test('invalid task notes are rejected without changing saved data and legacy records default to empty', async () => {
+  const data = await store();
+  const [task] = await data.mutate({ type: 'create', title: '保留备注', notes: '原始备注' });
+  const before = await fs.readFile(data.file, 'utf8');
+  for (const notes of ['x'.repeat(3001), ['备注'], 42, true]) {
+    await assert.rejects(data.mutate({ type: 'create', title: '无效', notes }), /备注最多 3000 个字/);
+    await assert.rejects(data.mutate({ type: 'update', id: task.id, title: task.title, notes }), /备注最多 3000 个字/);
+  }
+  assert.equal(await fs.readFile(data.file, 'utf8'), before);
+  const [max] = await data.mutate({ type: 'create', title: '边界', notes: 'x'.repeat(3000) });
+  assert.equal(max.notes.length, 3000);
+  const [legacy] = await data.mutate({
+    type: 'replaceAll',
+    tasks: [{ id: 'legacy-1', title: '旧版记录', important: false, completed: false, createdAt: new Date().toISOString(), completedAt: null }],
+  });
+  assert.equal(legacy.notes, '');
 });
 
 test('task planning supports creation, moves, completion, clearing and undo without changing deadlines or categories', async () => {
