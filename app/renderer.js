@@ -53,7 +53,7 @@ const EVENT_KIND_LABELS = { course: '课程', personal: '个人日程', importan
 const NO_EVENTS = [];
 let calendarEntries = [];
 let calendarEvents = new Map();
-let renderedEvents, renderedCategories, renderedTasks, renderedTaskCategories;
+let renderedEvents, renderedCategories, renderedTasks, renderedTaskCategories, renderedTaskSignature;
 const calendarScroller = new window.CalenderScroller({
   viewport: $('calendar-scroll'), grid: $('calendar-days'), dates,
   createDay: createCalendarDay, paintDay: paintCalendarDay,
@@ -1143,8 +1143,6 @@ function renderCalendar({ animateEvents = false, agendaChanged = false, directio
   document.querySelectorAll('[data-calendar-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.calendarView === calendar.view)));
   if (renderedEvents !== calendar.events || renderedCategories !== calendar.categories ||
       renderedTasks !== state.tasks || renderedTaskCategories !== state.categories) {
-    renderedEvents = calendar.events; renderedCategories = calendar.categories;
-    renderedTasks = state.tasks; renderedTaskCategories = state.categories;
     // Timed task plans are display entries; task storage remains their only source of truth.
     const taskEntries = state.tasks.filter(task => task.plannedDate && task.plannedStartTime && task.plannedEndTime).map(task => ({
       id: `task:${task.id}`, taskId: task.id, title: task.title,
@@ -1152,13 +1150,23 @@ function renderCalendar({ animateEvents = false, agendaChanged = false, directio
       allDay: false, important: task.important, createdAt: task.createdAt,
       color: (taskCategoryById(task.categoryId) || UNCATEGORIZED_TASKS).color,
     }));
-    calendarEntries = [...calendar.events, ...taskEntries];
-    calendarEvents = new Map();
-    calendarEntries.forEach(event => {
-      if (!calendarEvents.has(event.date)) calendarEvents.set(event.date, []);
-      calendarEvents.get(event.date).push(event);
-    });
-    calendarEvents.forEach((events, date) => calendarEvents.set(date, dates.sortEvents(events, true)));
+    const taskSignature = JSON.stringify(taskEntries);
+    // Toggling a task only changes its completion state, which the timelines do not
+    // display; reusing calendarEvents keeps their view from rebuilding and flashing.
+    const entriesChanged = renderedEvents !== calendar.events || renderedCategories !== calendar.categories ||
+      renderedTaskCategories !== state.categories || taskSignature !== renderedTaskSignature;
+    renderedEvents = calendar.events; renderedCategories = calendar.categories;
+    renderedTasks = state.tasks; renderedTaskCategories = state.categories;
+    renderedTaskSignature = taskSignature;
+    if (entriesChanged) {
+      calendarEntries = [...calendar.events, ...taskEntries];
+      calendarEvents = new Map();
+      calendarEntries.forEach(event => {
+        if (!calendarEvents.has(event.date)) calendarEvents.set(event.date, []);
+        calendarEvents.get(event.date).push(event);
+      });
+      calendarEvents.forEach((events, date) => calendarEvents.set(date, dates.sortEvents(events, true)));
+    }
   }
   if (!yearly) { yearView.clearRoll(); yearView.resetWheel(); }
   if (weekly) weekView.render({ date: calendar.date, today, events: calendarEvents, countdowns, ready: calendar.ready, animateEvents, direction });

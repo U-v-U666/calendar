@@ -245,10 +245,12 @@
       this.allDay.replaceChildren(...allDayCells);
       this.allDay.hidden = !this.singleDay && !days.some(day => (events.get(day) || []).some(event => event.allDay));
       this.grid.replaceChildren(...timeColumns);
+      // Mark ended events before any scroll/layout read so rebuilt buttons do not
+      // first paint at full opacity and fade again.
+      if (this.singleDay) this.updateTime();
       if (this.singleDay && date === today && previous?.week !== date) this.revealTime();
       else this.scroll.scrollTop = this.initializedScroll ? scrollTop : 7 * this.hourHeight - 12;
       this.initializedScroll = true;
-      if (this.singleDay) this.updateTime();
       motion.play(this.element, before, { resize: true });
       if (direction && previous?.week !== week && !this.element.closest('[hidden]')) {
         for (const part of [this.headers, this.allDay, this.grid]) {
