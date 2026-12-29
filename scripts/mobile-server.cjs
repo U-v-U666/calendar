@@ -5,7 +5,7 @@ const path = require('node:path');
 function createMobileServer({ directory = path.resolve(__dirname, '..', 'mobile', 'dist'), liveReload = false } = {}) {
   let revision = `${Date.now()}-0`;
   const clients = new Set();
-  const files = { '/': ['index.html', 'text/html; charset=utf-8'], '/index.html': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/icon.png': ['icon.png', 'image/png'] };
+  const files = { '/': ['index.html', 'text/html; charset=utf-8'], '/index.html': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/theme-boot.js': ['theme-boot.js', 'text/javascript; charset=utf-8'], '/styles.css': ['styles.css', 'text/css; charset=utf-8'], '/icon.png': ['icon.png', 'image/png'] };
   const server = http.createServer(async (request, response) => {
     const pathname = new URL(request.url, 'http://localhost').pathname;
     if (liveReload && pathname === '/__preview_events') {

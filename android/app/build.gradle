@@ -1,11 +1,15 @@
 apply plugin: 'com.android.application'
 
+def appVersion = new Properties()
+file('../version.properties').withInputStream { appVersion.load(it) }
+
 def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
 def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
 def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
 def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+def androidxWebkitVersion = rootProject.ext.androidxWebkitVersion
 
 android {
     namespace = "com.calender.app"
@@ -13,8 +17,8 @@ android {
     defaultConfig {
         applicationId "com.calender.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "0.1.0"
+        versionCode appVersion['versionCode'].toInteger()
+        versionName appVersion['versionName']
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -42,6 +46,7 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     testImplementation 'org.robolectric:robolectric:4.18.1'

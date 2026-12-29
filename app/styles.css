@@ -344,14 +344,13 @@ dialog h2 { margin: 0 0 26px; font-size: var(--font-heading); font-weight: var(-
 .form-error { margin: 0 0 16px; color: var(--danger); font-size: var(--font-body); }
 .form-error:empty { display: none; }
 .dialog-footer { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 26px; }
-.event-dialog-tools { display: flex; align-items: center; gap: 4px; margin-right: auto; }
+.event-dialog-tools, .task-dialog-tools { display: flex; align-items: center; gap: 4px; margin-right: auto; }
 .dialog-footer .danger-button { margin-right: 0; }
-#delete-task { height: 36px; margin-right: auto; }
-.secondary-button.dialog-icon-button { display: grid; place-items: center; width: 36px; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.secondary-button.dialog-icon-button { display: grid; place-items: center; width: 36px; height: 36px; flex: none; padding: 0; border: 0; background: transparent; color: var(--muted); }
 .secondary-button.dialog-icon-button svg { width: 17px; height: 17px; }
 .secondary-button.dialog-icon-button:enabled:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .secondary-button.dialog-icon-button:disabled { background: transparent; border-color: transparent; }
-.secondary-button.danger-button { display: grid; place-items: center; width: 36px; padding: 0; border: 0; background: transparent; color: var(--danger); }
+.secondary-button.danger-button { display: grid; place-items: center; width: 36px; height: 36px; flex: none; padding: 0; border: 0; background: transparent; color: var(--danger); }
 .secondary-button.danger-button svg { width: 17px; height: 17px; }
 .secondary-button.danger-button:hover { background: var(--danger-soft); }
 
@@ -843,7 +842,8 @@ body:has(#plan-page:not([hidden])) .toast { left: calc(50% + var(--rail-width) /
 .time-picker-button svg, .date-picker-button svg { width: 17px; height: 17px; }
 .quick-date-field .date-picker-button { right: 0; }
 .native-time-picker, input.native-date-picker, input.native-date-picker:disabled { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; border: 0; padding: 0; }
-.date-calendar-field { display: flex; align-items: stretch; min-width: 0; gap: 6px; }
+.date-calendar-field { position: relative; display: flex; align-items: stretch; min-width: 0; gap: 6px; }
+.date-input-hint { position: absolute; z-index: 10; top: calc(100% + 5px); left: 0; width: 280px; max-width: min(320px, 70vw); padding: 8px 10px; border: 1px solid var(--field-border); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: var(--font-small); line-height: 1.5; pointer-events: none; box-shadow: 0 3px 12px #0002; }
 .date-calendar-mode { flex: 0 0 66px; width: 66px; padding-inline: 6px; }
 .date-calendar-value { flex: 1; min-width: 0; }
 .date-calendar-value > .text-field { height: 100%; }

@@ -87,7 +87,11 @@ async function build() {
   await fs.mkdir(appDirectory, { recursive: true });
   await fs.cp(path.join(root, 'app'), path.join(appDirectory, 'app'), {
     recursive: true,
-    filter: source => path.basename(source) !== 'touchpad-contact.exe',
+    filter: async (source, destination) => {
+      if (path.basename(source) === 'touchpad-contact.exe') return false;
+      if ((await fs.stat(source)).isDirectory()) return true;
+      return needsCopy(source, destination);
+    },
   });
   const { name, productName, version, main, description } = require('../package.json');
   await fs.writeFile(path.join(appDirectory, 'package.json'), JSON.stringify({ name, productName, version, main, description }, null, 2));

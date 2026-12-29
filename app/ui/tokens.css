@@ -1,0 +1,186 @@
+/*
+ * Shared visual tokens for the Android UI.
+ * Windows keeps its existing stylesheet untouched; Android imports this file
+ * through the mobile build. Theme hue/surface derivation is applied at runtime.
+ */
+:root {
+  color-scheme: light;
+  --canvas: #f4f8f6;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-subtle: #eef3ef;
+  --surface-overlay: #ffffff;
+  --bg: var(--canvas);
+  --input-bg: var(--surface);
+  --text: #293238;
+  --text-strong: #1c2725;
+  --muted: #56635f;
+  --muted-strong: #46524e;
+  --line: #dfe6e1;
+  --line-strong: #c7d3cc;
+
+  --primary: #277457;
+  --primary-strong: #1e5e46;
+  --on-primary: #ffffff;
+  --accent: #a8d5ba;
+  --accent-hover: #91c7a7;
+  --accent-ink: #215b46;
+  --accent-soft: #e7efe5;
+  --today: #f3faf6;
+  --rail: #f0f5f1;
+  --disabled-bg: #eef2ef;
+  --disabled-text: #98a39f;
+
+  --danger: #ad4640;
+  --danger-strong: #8f352f;
+  --danger-soft: #f8e7e4;
+  --warning: #8a5a12;
+  --warning-soft: #f9efdc;
+  --success: #277457;
+  --success-soft: #e3f0e8;
+  --important: #b3872e;
+  --important-soft: #faf1df;
+  --lunar-festival: #8a5a12;
+  --holiday: #b3544e;
+  --coral: #c75b55;
+  --heat: #277457;
+  --year-inverse: #ffffff;
+
+  --focus-shadow: rgb(39 116 87 / 18%);
+  --dialog-shadow: rgb(24 45 38 / 14%);
+  --toast-shadow: rgb(24 45 38 / 10%);
+  --backdrop: rgb(22 34 30 / 38%);
+  --shadow-sm: 0 1px 2px rgb(24 45 38 / 5%), 0 8px 24px rgb(24 45 38 / 6%);
+  --shadow-md: 0 14px 40px rgb(24 45 38 / 16%);
+
+  --radius-xs: 8px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  --font-body: 15px;
+  --font-small: 12px;
+  --font-micro: 10px;
+  --font-title: 26px;
+  --font-heading: 17px;
+  --weight-normal: 400;
+  --weight-medium: 550;
+  --weight-strong: 650;
+  --motion-fast: 120ms;
+  --motion-normal: 220ms;
+  --motion-ease: cubic-bezier(.2, .75, .25, 1);
+  --touch: 48px;
+
+  --safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --safe-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+  --safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --safe-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+
+  font: var(--font-body)/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  background: var(--canvas);
+  color: var(--text);
+}
+
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --canvas: #101412;
+  --surface: #1a211e;
+  --surface-raised: #232c27;
+  --surface-subtle: #222b26;
+  --surface-overlay: #1d2622;
+  --text: #e1e9e5;
+  --text-strong: #f2f7f4;
+  --muted: #a6b4ad;
+  --muted-strong: #b7c4bd;
+  --line: #314039;
+  --line-strong: #43564c;
+  --primary: #b2d4b3;
+  --primary-strong: #c8e3c9;
+  --on-primary: #0b1418;
+  --accent: #3a7853;
+  --accent-hover: #448d61;
+  --accent-ink: #bfe3d2;
+  --accent-soft: #2c4030;
+  --today: #223027;
+  --rail: #151c18;
+  --disabled-bg: #1d2627;
+  --disabled-text: #78867f;
+  --danger: #f2a39a;
+  --danger-strong: #ffc0b8;
+  --danger-soft: #482d2b;
+  --warning: #e0b25f;
+  --warning-soft: #3d3320;
+  --success: #b2d4b3;
+  --success-soft: #203b25;
+  --important: #e0b25f;
+  --important-soft: #3d3320;
+  --lunar-festival: #e0b25f;
+  --holiday: #f2a39a;
+  --coral: #ef8e84;
+  --heat: #63a789;
+  --year-inverse: #0b1418;
+  --focus-shadow: rgb(191 227 210 / 22%);
+  --dialog-shadow: rgb(0 0 0 / 45%);
+  --toast-shadow: rgb(0 0 0 / 35%);
+  --backdrop: rgb(0 0 0 / 55%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 25%), 0 10px 28px rgb(0 0 0 / 22%);
+  --shadow-md: 0 18px 48px rgb(0 0 0 / 44%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode]) {
+    color-scheme: dark;
+    --canvas: #101412;
+    --surface: #1a211e;
+    --surface-raised: #232c27;
+    --surface-subtle: #222b26;
+    --surface-overlay: #1d2622;
+    --text: #e1e9e5;
+    --text-strong: #f2f7f4;
+    --muted: #a6b4ad;
+    --muted-strong: #b7c4bd;
+    --line: #314039;
+    --line-strong: #43564c;
+    --primary: #b2d4b3;
+    --primary-strong: #c8e3c9;
+    --on-primary: #0b1418;
+    --accent: #3a7853;
+    --accent-hover: #448d61;
+    --accent-ink: #bfe3d2;
+    --accent-soft: #2c4030;
+    --today: #223027;
+    --rail: #151c18;
+    --disabled-bg: #1d2627;
+    --disabled-text: #78867f;
+    --danger: #f2a39a;
+    --danger-strong: #ffc0b8;
+    --danger-soft: #482d2b;
+    --warning: #e0b25f;
+    --warning-soft: #3d3320;
+    --success: #b2d4b3;
+    --success-soft: #203b25;
+    --important: #e0b25f;
+    --important-soft: #3d3320;
+    --lunar-festival: #e0b25f;
+    --holiday: #f2a39a;
+    --coral: #ef8e84;
+    --heat: #63a789;
+    --year-inverse: #0b1418;
+    --focus-shadow: rgb(191 227 210 / 22%);
+    --dialog-shadow: rgb(0 0 0 / 45%);
+    --toast-shadow: rgb(0 0 0 / 35%);
+    --backdrop: rgb(0 0 0 / 55%);
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 25%), 0 10px 28px rgb(0 0 0 / 22%);
+    --shadow-md: 0 18px 48px rgb(0 0 0 / 44%);
+  }
+}

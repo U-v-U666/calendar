@@ -24,6 +24,7 @@
         if (['day', 'week', 'month'].includes(saved)) this.view = saved;
       } catch {}
       this.date = null;
+      this.pagePreview = null;
       this.pending = new Set();
       this.draggedTask = null;
       this.dragTarget = null;
@@ -74,9 +75,35 @@
       return next && (this.dates.shiftDay(this.date, direction * 7) || next);
     }
 
+    previewPage(direction) {
+      this.motion.finishRegion();
+      const target = this.navigationDate(direction);
+      if (!target) return null;
+      const region = this.get('plan-content');
+      const previous = this.date;
+      const preview = {};
+      this.pagePreview = preview;
+      const selectors = ['.plan-main', '#plan-day-list', '#plan-pool-list', '.week-scroll', '.week-allday-cell', '.day-task-content'];
+      const positions = selectors.flatMap(selector => Array.from(region.querySelectorAll(selector), (element, index) =>
+        ({ selector, index, top: element.scrollTop, left: element.scrollLeft })));
+      return this.motion.dragPages(region, () => this.selectDate(target), () => {
+        if (this.pagePreview === preview) this.pagePreview = null;
+        this.selectDate(previous);
+        for (const { selector, index, top, left } of positions) {
+          const element = region.querySelectorAll(selector)[index];
+          if (element) { element.scrollTop = top; element.scrollLeft = left; }
+        }
+      }, () => {
+        if (this.pagePreview === preview) this.pagePreview = null;
+        this.paintHeader();
+      }, direction);
+    }
+
     weekday(date) { return shortDay.format(new Date(`${date}T12:00:00`)); }
 
     paintHeader() {
+      // Keep the current period in the header until the drag settles.
+      if (this.pagePreview) return;
       const [year, month, day] = this.date.split('-').map(Number);
       let title = `${year}年${month}月${day}日`;
       if (this.view === 'month') title = `${year}年${month}月`;

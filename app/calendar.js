@@ -65,7 +65,23 @@
       return { start, end: start + SLOT_DURATION_HOURS };
     },
   );
+  const DAY_SLOT_COUNT = DAY_SLOTS.length;
+  const SLOT_COUNT_OPTIONS = [4, 8];
   const KIND_PRIORITY = { personal: 1, course: 2, important: 3 };
+
+  // 4 段是手机日视图的可选时间分辨率；未声明或非法值始终回退到兼容的 8 段。
+  function normalizeSlotCount(value) {
+    return value === 4 ? 4 : DAY_SLOT_COUNT;
+  }
+
+  function createDaySlots(slotCount = DAY_SLOT_COUNT) {
+    const count = normalizeSlotCount(slotCount);
+    const duration = (DAY_END_HOUR - DAY_START_HOUR) / count;
+    return Array.from({ length: count }, (_, index) => {
+      const start = DAY_START_HOUR + index * duration;
+      return { start, end: start + duration };
+    });
+  }
 
   function sortEvents(events, importantFirst = false) {
     return [...events].sort((a, b) => (importantFirst ? Number(b.important === true) - Number(a.important === true) : 0) ||
@@ -101,9 +117,10 @@
       a.order - b.order;
   }
 
-  function daySlots(events) {
-    const slots = DAY_SLOTS.map(slot => ({ ...slot, kind: '', event: null, share: 0, events: [] }));
-    for (const event of events) {
+  function daySlots(events, options = {}) {
+    const slotCount = normalizeSlotCount(options && typeof options === 'object' ? options.slotCount : undefined);
+    const slots = createDaySlots(slotCount).map(slot => ({ ...slot, kind: '', event: null, share: 0, events: [] }));
+    for (const event of events || []) {
       if (event.allDay) continue;
       const start = parseTime(event.startTime);
       const end = parseTime(event.endTime);
@@ -124,9 +141,10 @@
       slot.event = winner.event;
       // 圆点颜色深浅 = 该日程在本时段内的占比（0–1）。完全落在显示范围外的日程
       // 只会被挂到边缘时段，此时按日程自身的时长（不超过时段长度）计算占比。
+      const slotMinutes = (slot.end - slot.start) * 60;
       slot.share = winner.overlap > 0
-        ? winner.overlap / SLOT_MINUTES
-        : Math.min(parseTime(winner.event.endTime) - parseTime(winner.event.startTime), SLOT_MINUTES) / SLOT_MINUTES;
+        ? winner.overlap / slotMinutes
+        : Math.min(parseTime(winner.event.endTime) - parseTime(winner.event.startTime), slotMinutes) / slotMinutes;
     }
     return slots;
   }
@@ -255,7 +273,8 @@
 
   return {
     dateKey, monthGrid, shiftMonth, shiftDay, shiftYear, startOfWeek, isoWeekNumber, categoryId,
-    sortEvents, eventKind, daySlots, weekDays, layoutWeekEvents, DAY_SLOTS,
+    sortEvents, eventKind, daySlots, createDaySlots, normalizeSlotCount, SLOT_COUNT_OPTIONS,
+    weekDays, layoutWeekEvents, DAY_SLOTS,
     yearMonths, dayCoverage, coverageShade, COVERAGE_TOTAL_MINUTES,
   };
 });

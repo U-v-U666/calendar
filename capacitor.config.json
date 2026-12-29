@@ -2,5 +2,13 @@
   "appId": "com.calender.app",
   "appName": "Calender",
   "webDir": "mobile/dist",
-  "android": { "allowMixedContent": false, "backgroundColor": "#f5f7f3" }
+  "backgroundColor": "#f4f8f6",
+  "android": { "allowMixedContent": false, "backgroundColor": "#f4f8f6" },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "style": "DEFAULT",
+      "hidden": false
+    }
+  }
 }

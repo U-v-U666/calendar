@@ -87,8 +87,16 @@
   }
 
   class DateField {
-    constructor(id, label, normalizeDate, today, onError) {
+    constructor(id, label, today, onError) {
+      this.label = label;
+      this.today = today;
+      this.referenceDate = null;
+      this.onError = onError;
       this.input = $(id);
+      this.nativePicker = $(`${id}-picker`);
+      this.pickerButton = document.querySelector(`[data-date-picker="${id}"]`);
+      this.error = this.input.closest('dialog')?.querySelector('.form-error') || (this.input.form?.id === 'nju-form' ? $('nju-error') : null);
+      this.input.maxLength = 64;
       this.solarControl = this.input.closest('.date-input') || this.input;
       this.wrapper = document.createElement('div');
       this.wrapper.className = 'date-calendar-field';
@@ -113,30 +121,102 @@
       value.append(this.solarControl, this.lunarButton);
       this.wrapper.append(this.mode, value);
 
+      this.hint = document.createElement('span');
+      this.hint.id = `${id}-hint`;
+      this.hint.className = 'date-input-hint';
+      this.hint.textContent = '支持 2026.12.19、12/19、明天、下周一；省略年份按今年，相对日期按系统今天计算。';
+      this.hint.hidden = true;
+      this.wrapper.append(this.hint);
+      this.input.setAttribute('aria-describedby', this.hint.id);
+      this.input.addEventListener('focus', () => {
+        this.referenceDate ||= today();
+        this.hint.hidden = false;
+      });
+      this.input.addEventListener('input', () => {
+        if (!this.input.value.trim()) this.referenceDate = today();
+        this.clearError();
+      });
+      this.input.addEventListener('blur', () => {
+        this.hint.hidden = true;
+        this.normalize();
+      });
+      this.nativePicker.addEventListener('input', () => {
+        this.set(this.nativePicker.value);
+        // Keep course previews in sync when the native picker changes the text field.
+        this.input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      this.pickerButton.addEventListener('click', () => {
+        this.nativePicker.value = this.parse().date || '';
+        try { this.nativePicker.showPicker(); }
+        catch {
+          this.input.focus();
+          onError('日期选择器暂不可用，可直接输入日期。');
+        }
+      });
       this.mode.addEventListener('change', () => {
-        const error = this.input.closest('dialog')?.querySelector('.form-error');
-        const message = '请选择公历 1900–2100 年范围内的有效日期后切换农历。';
-        if (error?.textContent === message) error.textContent = '';
+        this.clearError();
         if (this.mode.value === 'solar') { this.sync(); return; }
-        const date = normalizeDate(this.input.value);
-        if (date === null || (date && !lunar.getLunar(date))) {
+        const result = this.parse();
+        const date = result.date || (this.input.required ? today() : '');
+        if (result.date === null || (date && !lunar.getLunar(date))) {
           this.mode.value = 'solar';
           this.sync();
-          if (error) error.textContent = message;
-          else onError(message);
+          this.showError(result.date === null ? `请输入有效的${label}。${result.error}` : '请选择公历 1900–2100 年范围内的有效日期后切换农历。');
           this.input.focus();
           return;
         }
-        this.set(date || (this.input.required ? today() : ''), 'lunar');
+        this.set(date, 'lunar');
       });
       this.lunarButton.addEventListener('click', () => picker.open(this));
       this.sync();
     }
 
     set(date, mode = 'solar') {
+      this.referenceDate = null;
+      this.clearError();
       this.input.value = date || '';
+      this.nativePicker.value = date || '';
       this.mode.value = mode === 'lunar' && (!date || lunar.getLunar(date)) ? 'lunar' : 'solar';
       this.sync();
+    }
+
+    parse() {
+      this.referenceDate ||= this.today();
+      return window.CalenderDateInput.parseDateInput(this.input.value, { today: this.referenceDate });
+    }
+
+    normalize() {
+      const result = this.parse();
+      if (result.date !== null) {
+        this.input.value = result.date;
+        this.nativePicker.value = result.date;
+        this.clearError();
+      }
+      return result;
+    }
+
+    read(label = this.label) {
+      const result = this.normalize();
+      if (result.date === null || (!result.date && this.input.required)) {
+        const message = result.date === null ? `请输入有效的${label}。${result.error}` : `请填写${label}。`;
+        this.showError(message, false);
+        this.focus();
+        throw new Error(message);
+      }
+      return result.date;
+    }
+
+    showError(message, notify = true) {
+      this.lastError = message;
+      this.input.setAttribute('aria-invalid', 'true');
+      if (this.error) this.error.textContent = message;
+      else if (notify) this.onError(message);
+    }
+
+    clearError() {
+      if (this.lastError && this.error?.textContent === this.lastError) this.error.textContent = '';
+      this.lastError = '';
+      this.input.removeAttribute('aria-invalid');
     }
 
     sync() {
@@ -154,15 +234,16 @@
     }
   }
 
-  function init({ normalizeDate, today, onError }) {
+  function init({ today, onError }) {
     picker = new LunarPicker(today);
     for (const [id, label] of [['event-date', '日期'], ['countdown-date', '日期'], ['quick-date', '截止日期'], ['task-date', '截止日期'], ['task-plan-date', '计划日期'], ['nju-start', '第一教学周周一']]) {
-      fields.set(id, new DateField(id, label, normalizeDate, today, onError));
+      fields.set(id, new DateField(id, label, today, onError));
     }
   }
 
   window.CalenderDateFields = {
     init,
+    read: (id, label) => fields.get(id).read(label),
     set: (id, date, mode) => fields.get(id).set(date, mode),
     calendar: id => fields.get(id).mode.value,
     focus: id => fields.get(id).focus(),

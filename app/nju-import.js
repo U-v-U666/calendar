@@ -177,12 +177,14 @@
   $('nju-form').addEventListener('submit', async event => {
     event.preventDefault();
     const run = generation;
-    invalidate(); busy = true; controls();
-    setStatus('正在读取课表…');
+    invalidate();
     try {
+      const startDate = window.CalenderDateFields.read('nju-start');
+      busy = true; controls();
+      setStatus('正在读取课表…');
       const periods = Array.from($('nju-periods').children).map(row => Array.from(row.querySelectorAll('input')).map(input => input.value.trim()));
       const result = await window.calender.njuPreview({
-        semesterId: $('nju-semester').value, startDate: $('nju-start').value,
+        semesterId: $('nju-semester').value, startDate,
         periods, replace: $('nju-replace').checked,
       });
       if (run !== generation || $('settings-page').hidden) return;

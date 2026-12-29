@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { monthGrid, shiftMonth, shiftDay, startOfWeek, isoWeekNumber, categoryId, sortEvents, eventKind, daySlots, weekDays, layoutWeekEvents, DAY_SLOTS } = require('../app/calendar.js');
+const { monthGrid, shiftMonth, shiftDay, startOfWeek, isoWeekNumber, categoryId, sortEvents, eventKind, daySlots, createDaySlots, normalizeSlotCount, weekDays, layoutWeekEvents, DAY_SLOTS } = require('../app/calendar.js');
+const { buildCalendarEntries, entriesForDate, isEndedToday, isOngoingToday } = require('../app/calendar-entries.js');
 
 test('week badge follows Monday-based ISO week years', () => {
   assert.equal(isoWeekNumber('2026-12-18'), 51);
@@ -226,4 +227,99 @@ test('all-day or malformed arrangements are excluded from the timed weekly layou
     { startTime: '25:00', endTime: '26:00' },
     { startTime: '11:00', endTime: '10:00' },
   ]), []);
+});
+
+test('four-slot mode keeps 06:00–22:00 in four-hour blocks while DAY_SLOTS stays on eight slots', () => {
+  assert.equal(DAY_SLOTS.length, 8);
+  assert.deepEqual(DAY_SLOTS[0], { start: 6, end: 8 });
+  assert.deepEqual(createDaySlots(4), [
+    { start: 6, end: 10 }, { start: 10, end: 14 }, { start: 14, end: 18 }, { start: 18, end: 22 },
+  ]);
+  assert.deepEqual(createDaySlots(8), DAY_SLOTS);
+  const empty = daySlots([], { slotCount: 4 });
+  assert.equal(empty.length, 4);
+  assert.deepEqual(empty.map(slot => [slot.start, slot.end]), [[6, 10], [10, 14], [14, 18], [18, 22]]);
+  assert.ok(empty.every(slot => slot.events.length === 0 && slot.kind === '' && slot.event === null && slot.share === 0));
+  // 未声明或非法值统一回退到兼容的 8 段，不生成半途而废的中间密度。
+  for (const value of [undefined, 0, 2, 6, 12, '4', null]) {
+    assert.equal(normalizeSlotCount(value), 8);
+    assert.equal(daySlots([], { slotCount: value }).length, 8);
+  }
+});
+
+test('four-slot occupancy uses half-open intersections, ignores invalid entries and attaches outside ranges to edges', () => {
+  const at = (id, startTime, endTime, extra = {}) => ({ id, allDay: false, startTime, endTime, createdAt: '2026-12-18T00:00:00Z', ...extra });
+  const occupied = (events, slotCount) => daySlots(events, { slotCount })
+    .map((slot, index) => (slot.events.length ? index : -1)).filter(index => index >= 0);
+  assert.deepEqual(occupied([at('morning', '10:00', '12:00')], 4), [1]);
+  assert.deepEqual(occupied([at('boundary', '14:00', '18:00')], 4), [2]);
+  assert.deepEqual(occupied([at('cross', '09:00', '11:30')], 4), [0, 1]);
+  assert.deepEqual(occupied([at('all-day', null, null, { allDay: true })], 4), []);
+  assert.deepEqual(occupied([at('bad', '25:00', '26:00'), at('reverse', '12:00', '11:00'), at('empty', '', '')], 4), []);
+  assert.deepEqual(occupied([at('early', '04:00', '05:30')], 4), [0]);
+  assert.deepEqual(occupied([at('late', '22:30', '23:30')], 4), [3]);
+  assert.deepEqual(occupied([at('early-overlap', '05:00', '07:00')], 4), [0]);
+  assert.deepEqual(occupied([at('late-overlap', '21:00', '23:00')], 4), [3]);
+});
+
+test('four-slot share uses the current four-hour denominator and edge events keep their own duration', () => {
+  const at = (id, startTime, endTime, extra = {}) => ({ id, allDay: false, startTime, endTime, createdAt: '2026-12-18T00:00:00Z', ...extra });
+  assert.equal(daySlots([at('hour', '07:00', '08:00')])[0].share, 0.5);
+  assert.equal(daySlots([at('hour', '07:00', '08:00')], { slotCount: 4 })[0].share, 0.25);
+  assert.equal(daySlots([at('edge', '04:00', '05:30')])[0].share, 0.75);
+  assert.equal(daySlots([at('edge', '04:00', '05:30')], { slotCount: 4 })[0].share, 0.375);
+  assert.equal(daySlots([at('long-edge', '02:00', '05:30')], { slotCount: 4 })[0].share, 210 / 240);
+  assert.equal(daySlots([at('late', '22:30', '23:30')], { slotCount: 4 })[3].share, 0.25);
+  // 同一种类内，交集时长仍以分钟比较；4 段模式重新执行整套选取，而不是合并 8 段赢家。
+  const a = at('a', '06:00', '07:00');
+  const b = at('b', '09:00', '10:00');
+  const c = at('c', '07:15', '08:45');
+  const eight = daySlots([a, b, c]);
+  assert.equal(eight[0].event.id, 'a');
+  assert.equal(eight[1].event.id, 'b');
+  const four = daySlots([a, b, c], { slotCount: 4 });
+  assert.equal(four[0].event.id, 'c');
+  assert.equal(four[0].share, 90 / 240);
+  // 重要 > 课程 > 个人的判定顺序在 4 段模式复用。
+  const personal = at('personal', '08:00', '10:00');
+  const course = at('course', '09:00', '10:00', { origin: { kind: 'nju' } });
+  const important = at('important', '09:30', '10:00', { important: true });
+  assert.equal(daySlots([personal, course], { slotCount: 4 })[0].kind, 'course');
+  assert.equal(daySlots([personal, course, important], { slotCount: 4 })[0].kind, 'important');
+});
+
+test('timed task projections occupy four-slot calendar cells and disappear after their plan is changed or cleared', () => {
+  const task = { id: 't1', title: '计划任务', plannedDate: '2026-12-18', plannedStartTime: '14:00', plannedEndTime: '15:00', categoryId: 'study', important: false, completed: false, createdAt: '2026-12-02T00:00:00Z' };
+  const taskCategories = [{ id: 'study', name: '学习', color: '#9271c2' }];
+  const eventCategories = [{ id: 'personal', name: '个人', color: '#39999d' }];
+  const index = buildCalendarEntries({ tasks: [task], taskCategories, eventCategories });
+  const list = entriesForDate(index, '2026-12-18');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'task:t1');
+  const slots = daySlots(list, { slotCount: 4 });
+  assert.equal(slots[2].event.id, 'task:t1');
+  assert.equal(slots[2].share, 60 / 240);
+  // 修改计划时间后投影只出现在新的时间段，原时段无残留。
+  const moved = buildCalendarEntries({ tasks: [{ ...task, plannedStartTime: '10:30', plannedEndTime: '11:30' }], taskCategories, eventCategories });
+  const movedSlots = daySlots(entriesForDate(moved, '2026-12-18'), { slotCount: 4 });
+  assert.equal(movedSlots[1].event.id, 'task:t1');
+  assert.equal(movedSlots[2].events.length, 0);
+  // 清除完整时间后不再投影为占用条目。
+  const cleared = buildCalendarEntries({ tasks: [{ ...task, plannedStartTime: '', plannedEndTime: '' }], taskCategories, eventCategories });
+  assert.equal(entriesForDate(cleared, '2026-12-18').length, 0);
+  assert.ok(daySlots(entriesForDate(cleared, '2026-12-18'), { slotCount: 4 }).every(slot => slot.events.length === 0));
+});
+
+test('ongoing and ended labels stay exclusive and only apply to timed entries on the selected day', () => {
+  const base = { date: '2026-12-18', allDay: false, startTime: '14:00', endTime: '15:00' };
+  const at = (hour, minute) => new Date(2026, 11, 18, hour, minute);
+  assert.equal(isOngoingToday(base, '2026-12-18', at(13, 59)), false);
+  assert.equal(isOngoingToday(base, '2026-12-18', at(14, 0)), true);
+  assert.equal(isOngoingToday(base, '2026-12-18', at(14, 30)), true);
+  assert.equal(isOngoingToday(base, '2026-12-18', at(15, 0)), false);
+  assert.equal(isEndedToday(base, '2026-12-18', at(15, 0)), true);
+  assert.equal(isOngoingToday(base, '2026-12-18', at(15, 0)), false);
+  assert.equal(isOngoingToday({ ...base, allDay: true, startTime: null, endTime: null }, '2026-12-18', at(14, 30)), false);
+  assert.equal(isOngoingToday(base, '2026-12-19', at(14, 30)), false, 'other selected days keep plain entries');
+  assert.equal(isOngoingToday({ ...base, startTime: '15:00', endTime: '14:00' }, '2026-12-18', at(14, 30)), false);
 });

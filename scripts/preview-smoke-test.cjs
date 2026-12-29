@@ -27,6 +27,7 @@ async function main() {
     await page.locator('#content').waitFor({ state: 'visible' });
     await page.locator('#next-month').click();
     const month = await page.locator('#month-title').innerText();
+    await page.locator('#month-grid .calendar-day:not(.outside)').nth(4).click();
     const date = await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date');
     await page.locator('[data-page="tasks"]').click();
     await page.locator('[data-filter="all"]').click();
@@ -49,6 +50,8 @@ async function main() {
     assert.equal(await page.locator('#record-title').inputValue(), '编辑中的内容');
     const afterClose = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
     await page.locator('#close-editor').click();
+    await page.locator('#discard-dialog').waitFor({ state: 'visible' });
+    await page.locator('#confirm-discard').click();
     await afterClose;
     await page.locator('#tasks-page').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#tasks-page h1').innerText(), '任务列表');

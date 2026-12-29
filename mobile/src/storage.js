@@ -2,6 +2,23 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 
 export const native = Capacitor.isNativePlatform();
 export const deviceStorage = registerPlugin('CalenderStorage');
+const deviceAppearance = registerPlugin('CalenderAppearance');
+
+export async function setSystemBarMode(mode) {
+  if (!native) return;
+  try { await deviceAppearance.setMode({ mode }); } catch {}
+}
+
+export async function setNativeAppearance({ mode, background } = {}) {
+  if (!native) return;
+  try {
+    if (typeof deviceAppearance.setAppearance === 'function') {
+      await deviceAppearance.setAppearance({ mode, background });
+    } else {
+      await deviceAppearance.setMode({ mode });
+    }
+  } catch {}
+}
 
 // Browser preview uses IndexedDB transactions. Android always uses native SQLite.
 export function createStorage() {
@@ -44,8 +61,8 @@ export function createStorage() {
   };
 }
 
-export async function saveBackup(backup) {
-  const name = `Calender-${new Date().toISOString().slice(0, 10)}.json`;
+export async function saveBackup(backup, requestedName) {
+  const name = requestedName || `Calender-${new Date().toISOString().slice(0, 10)}.json`;
   const data = JSON.stringify(backup);
   if (native) return deviceStorage.exportBackup({ name, data });
   const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));

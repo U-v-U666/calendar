@@ -3,6 +3,12 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
+function androidVersionName() {
+  const text = fs.readFileSync(path.join(root, 'android', 'version.properties'), 'utf8');
+  const match = /^\s*versionName=(.+?)\s*$/m.exec(text);
+  if (!match) throw new Error('android/version.properties 缺少 versionName。');
+  return match[1];
+}
 function run(command, args, env, cwd = root) {
   const result = spawnSync(command, args, { cwd, env, stdio: 'inherit', windowsHide: true });
   if (result.error) throw result.error;
@@ -14,6 +20,18 @@ try {
   run(process.execPath, [path.join(root, 'node_modules', '@capacitor', 'cli', 'bin', 'capacitor'), 'sync', 'android'], env);
   if (process.argv.includes('--sync-only')) process.exit(0);
   const tools = path.join(root, '.android-tools');
+  // Robolectric and some Gradle workers write into user.home/tmp. The user's
+  // profile may be read-only in sandboxed sessions, so keep both tools-local.
+  const toolsHome = env.CALENDER_ANDROID_TOOLS_HOME || path.join(tools, 'home');
+  const toolsTemp = env.CALENDER_ANDROID_TOOLS_TEMP || path.join(tools, 'tmp');
+  fs.mkdirSync(toolsHome, { recursive: true });
+  fs.mkdirSync(toolsTemp, { recursive: true });
+  const javaPath = value => value.replaceAll('\\', '/');
+  env.JAVA_TOOL_OPTIONS = [env.JAVA_TOOL_OPTIONS, `-Duser.home=${javaPath(toolsHome)}`, `-Djava.io.tmpdir=${javaPath(toolsTemp)}`]
+    .filter(Boolean).join(' ');
+  env.TEMP = toolsTemp;
+  env.TMP = toolsTemp;
+  env.TMPDIR = toolsTemp;
   const javaDirectory = path.join(tools, 'java');
   const localJava = fs.existsSync(javaDirectory) ? fs.readdirSync(javaDirectory).map(name => path.join(javaDirectory, name)).find(directory => fs.existsSync(path.join(directory, 'bin', 'java.exe'))) : undefined;
   env.JAVA_HOME = localJava || env.JAVA_HOME;
@@ -31,7 +49,7 @@ try {
   const flags = ['--no-daemon', '--console=plain', ...(process.argv.includes('--offline') ? ['--offline'] : [])];
   if (process.platform === 'win32') run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `& $env:CALENDER_GRADLE_WRAPPER ${[...tasks, ...flags].join(' ')}`], env, path.join(root, 'android'));
   else run(wrapper, [...tasks, ...flags], env, path.join(root, 'android'));
-  const output = path.join(root, 'release', 'android', 'Calender-0.1.0-debug.apk');
+  const output = path.join(root, 'release', 'android', `Calender-${androidVersionName()}-debug.apk`);
   fs.mkdirSync(path.dirname(output), { recursive: true });
   fs.copyFileSync(path.join(root, 'android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'), output);
   console.log(`Android APK: ${output}`);

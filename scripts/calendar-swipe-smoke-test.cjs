@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { EventStore } = require('../app/event-store.cjs');
+const { TaskStore } = require('../app/store.cjs');
 
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -13,6 +14,8 @@ async function main() {
     await store.mutate({ type: 'create', title: `日程 ${date}`, date, allDay: false,
       startTime: '09:00', endTime: '10:00', location: '', notes: '' });
   }
+  const tasks = new TaskStore(dataDirectory);
+  for (let index = 0; index < 24; index++) await tasks.mutate({ type: 'create', title: `待安排任务 ${index}` });
   const env = { ...process.env, CALENDER_DATA_DIR: dataDirectory, CALENDER_TEST_MODE: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({
@@ -32,6 +35,7 @@ async function main() {
     const settled = async () => {
       await page.evaluate(() => { clearInterval(window.swipeTestHold); window.swipeTestHold = null; });
       await page.waitForFunction(() => (!calendarSwipe.wheel || calendarSwipe.wheel.ended) && !calendarSwipe.touch &&
+        (!planSwipe.wheel || planSwipe.wheel.ended) && !planSwipe.touch &&
         !document.querySelector('.motion-region') && !yearView.animation && !calendarScroller.revealFrame);
     };
     const select = async (view, date = '2026-12-16') => {
@@ -52,8 +56,9 @@ async function main() {
       // Keep the drag alive while measuring it, without adding X movement.
       // settled() ends this stream and exercises the actual release timer.
       clearInterval(window.swipeTestHold);
-      if (calendarSwipe.wheel?.axis === 'x' && !calendarSwipe.wheel.ended) {
-        const bounds = document.getElementById('calendar-content').getBoundingClientRect();
+      const activeSwipe = currentPage === 'plan' ? planSwipe : calendarSwipe;
+      if (activeSwipe.wheel?.axis === 'x' && !activeSwipe.wheel.ended) {
+        const bounds = activeSwipe.viewport.getBoundingClientRect();
         window.swipeTestHold = setInterval(() => document.body.dispatchEvent(new WheelEvent('wheel', {
           deltaY: .001, clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2,
           bubbles: true, cancelable: true,
@@ -74,12 +79,12 @@ async function main() {
       console.error(errors);
       throw error;
     } };
-    const geometry = () => page.evaluate(() => {
+    const geometry = (region = 'calendar-content') => page.evaluate(region => {
       const transform = name => new DOMMatrixReadOnly(getComputedStyle(document.documentElement, `::view-transition-${name}(content-switch)`).transform).m41;
-      return { old: transform('old'), next: transform('new'), width: document.getElementById('calendar-content').clientWidth };
-    });
-    const checkPosition = async (pixels, direction = 1) => {
-      const value = await geometry();
+      return { old: transform('old'), next: transform('new'), width: document.getElementById(region).clientWidth };
+    }, region);
+    const checkPosition = async (pixels, direction = 1, region) => {
+      const value = await geometry(region);
       assert.ok(Math.abs(value.old + pixels * direction) < 1, `Page follows ${pixels}px of movement: ${JSON.stringify(value)}`);
       assert.ok(Math.abs(value.next - direction * (value.width - pixels)) < 1, 'Adjacent pages remain exactly one page apart.');
     };
@@ -91,8 +96,8 @@ async function main() {
     ];
     // Exercise the same IPC channel as the Windows contact monitor, including
     // a deliberate pause with fingers still down and momentum after release.
-    const contact = async (phase, pixels = 0, axis = 'x') => {
-      const point = await page.locator('#calendar-content').evaluate(element => {
+    const contact = async (phase, pixels = 0, axis = 'x', selector = '#calendar-content') => {
+      const point = await page.locator(selector).evaluate(element => {
         const rect = element.getBoundingClientRect();
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: element.clientWidth };
       });
@@ -272,13 +277,14 @@ async function main() {
     const touch = await page.context().newCDPSession(page);
     await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     await page.waitForTimeout(150);
-    const swipe = async (selector, dx) => {
+    const swipe = async (selector, dx, { dy = 0, fingers = 2, cancel = false, beforeRelease } = {}) => {
       const box = await page.locator(selector).boundingBox();
-      const points = progress => [0, 1].map(index => ({ x: Math.round(box.x + box.width / 2 + (index - .5) * 64 + dx * progress),
-        y: Math.round(box.y + box.height / 3), id: index + 1 }));
+      const points = progress => Array.from({ length: fingers }, (_, index) => ({ x: Math.round(box.x + box.width / 2 + (index - (fingers - 1) / 2) * 64 + dx * progress),
+        y: Math.round(box.y + box.height / 3 + dy * progress), id: index + 1 }));
       await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: points(0) });
       for (let step = 1; step <= 8; step++) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: points(step / 8) });
-      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await beforeRelease?.();
+      await touch.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
       await settled();
     };
     for (const [view, selector, next] of cases) {
@@ -290,6 +296,82 @@ async function main() {
       await swipe(selector, -30);
       assert.equal(await date(), '2026-12-16');
     }
+
+    const selectPlan = async (view, date = '2026-12-16') => {
+      await page.evaluate(() => showPage('plan'));
+      await settled();
+      await page.evaluate(view => { planSwipe.reset(); planView.setView(view); }, view);
+      await settled();
+      await page.evaluate(date => planView.selectDate(date), date);
+      await settled();
+    };
+    const planDate = () => page.evaluate(() => planView.date);
+    const planCases = [
+      ['day', '#day-timeline .week-scroll', '2026-12-17'],
+      ['week', '#plan-main', '2026-12-23'],
+      ['month', '#plan-main', '2027-01-16'],
+    ];
+    for (const [view, selector, next] of planCases) {
+      await selectPlan(view);
+      const title = await page.locator('#plan-title').innerText();
+      await swipe(selector, -240, { beforeRelease: async () => {
+        await tracking();
+        await checkPosition(240, 1, 'plan-content');
+        assert.equal(await page.locator('#plan-title').innerText(), title, `${view}: the header waits for release.`);
+      } });
+      assert.equal(await planDate(), next, `${view}: two fingers move to the next period.`);
+      assert.notEqual(await page.locator('#plan-title').innerText(), title);
+      await swipe(selector, 240);
+      assert.equal(await planDate(), '2026-12-16');
+      const scroller = page.locator(view === 'day' ? '#day-timeline .week-scroll' : '#plan-pool-list');
+      const top = await scroller.evaluate(element => { element.scrollTop = 180; return element.scrollTop; });
+      assert.ok(top > 0);
+      await swipe(selector, -30);
+      assert.equal(await planDate(), '2026-12-16', `${view}: a short drag springs back.`);
+      assert.equal(await scroller.evaluate(element => element.scrollTop), top, `${view}: snap-back restores scrolling.`);
+      await swipe(selector, -240, { cancel: true });
+      assert.equal(await planDate(), '2026-12-16', `${view}: touch cancellation restores the original date.`);
+      await swipe(selector, -140, { fingers: 1 });
+      await swipe(selector, 0, { dy: 100 });
+      await swipe(selector, -100, { dy: 120 });
+      assert.equal(await planDate(), '2026-12-16', `${view}: one finger, vertical and diagonal drags do not turn pages.`);
+      assert.equal(await page.locator('dialog[open]').count(), 0, 'Swiping must not edit or create a task/event.');
+
+      await contact('begin', 0, 'x', '#plan-content');
+      await contact('move', 240, 'x', '#plan-content');
+      await tracking();
+      await checkPosition(240, 1, 'plan-content');
+      await contact('release', 0, 'x', '#plan-content');
+      await settled();
+      assert.equal(await planDate(), next, `${view}: native touchpad phases use the same paging.`);
+      await contact('cancel', 0, 'x', '#plan-content');
+      await wheel(selector, [[-240]]);
+      await settled();
+      assert.equal(await planDate(), '2026-12-16', `${view}: horizontal wheel fallback also works.`);
+      if (view === 'day') assert.equal(await date(), await planDate(), 'The shared daily calendar date stays in sync.');
+    }
+    await selectPlan('week');
+    await swipe('#plan-sidebar', -240);
+    assert.equal(await planDate(), '2026-12-23', 'The task sidebar also accepts two-finger paging.');
+    for (const [view, selector] of planCases) for (const [key, dx] of [['1900-01-01', 240], ['9999-12-31', -240]]) {
+      await selectPlan(view, key);
+      await swipe(selector, dx);
+      assert.equal(await planDate(), key, `${view}: swiping respects the supported date range.`);
+    }
+    await selectPlan('week');
+    await wheel('#plan-main', [[240]]);
+    await tracking();
+    await page.locator('[data-plan-view="month"]').click();
+    await settled();
+    assert.equal(await planDate(), '2026-12-16', 'Changing the plan view cancels a pending drag.');
+    assert.equal(await page.evaluate(() => planView.pagePreview), null);
+    await wheel('#plan-main', [[240]]);
+    await tracking();
+    await page.locator('[data-page="calendar"]').click();
+    await settled();
+    assert.equal(await planDate(), '2026-12-16', 'Leaving the plan page cancels a pending drag.');
+    assert.equal(await page.evaluate(() => planView.pagePreview), null);
+    console.log('PASS: plan day/week/month touch tracking, release, snap-back, scroll restoration, cancellation, input isolation, touchpad paging and date limits.');
     await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await touch.detach();
     console.log('PASS: two-finger touch release and short-drag snap-back in all views.');
@@ -356,6 +438,12 @@ async function main() {
     }
     console.log('PASS: four fixed-height calendar views at normal and minimum window sizes.');
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await selectPlan('month');
+    await wheel('#plan-main', [[240]]);
+    await settled();
+    assert.equal(await planDate(), '2027-01-16');
+    await page.evaluate(() => showPage('calendar'));
+    await settled();
     await select('month');
     await wheel('#calendar-scroll', [[240]]);
     await settled();

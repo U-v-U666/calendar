@@ -13,6 +13,7 @@
   <script src="calendar.js" defer></script>
   <script src="lunar.js" defer></script>
   <script src="countdown.js" defer></script>
+  <script src="date-input.js" defer></script>
   <script src="date-fields.js" defer></script>
   <script src="holidays.js" defer></script>
   <script src="calendar-scroll.js" defer></script>
@@ -283,7 +284,7 @@
               <fieldset id="nju-options" class="import-options" disabled>
                 <div class="import-fields">
                   <div><label class="field-label" for="nju-semester">学期</label><select id="nju-semester" class="text-field" required></select></div>
-                  <div><label class="field-label" for="nju-start">第一教学周周一</label><input id="nju-start" type="date" class="text-field" min="1900-01-01" max="9999-12-31" required></div>
+                  <div><label class="field-label" for="nju-start">第一教学周周一</label><div class="date-input"><input id="nju-start" type="text" class="text-field" autocomplete="off" spellcheck="false" required><button type="button" class="date-picker-button" data-date-picker="nju-start" aria-label="选择第一教学周周一" title="选择第一教学周周一"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button><input id="nju-start-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true"></div></div>
                 </div>
                 <details class="period-settings"><summary>核对上课节次时间</summary><div class="period-head"><span>节次</span><span>开始</span><span>结束</span></div><div id="nju-periods" class="period-list"></div></details>
                 <label class="import-replace"><input id="nju-replace" type="checkbox" checked>同步移除该学期已取消的课程</label>
@@ -362,7 +363,7 @@
         <input type="color" id="event-color" aria-label="自定义本次日程颜色" title="自定义本次日程颜色">
       </div>
       <div class="event-date-row">
-        <div><label class="field-label" for="event-date">日期</label><input id="event-date" class="text-field" type="date" min="1900-01-01" max="9999-12-31" required></div>
+        <div><label class="field-label" for="event-date">日期</label><div class="date-input"><input id="event-date" class="text-field" type="text" autocomplete="off" spellcheck="false" required><button type="button" class="date-picker-button" data-date-picker="event-date" aria-label="选择日期" title="选择日期"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/></svg></button><input id="event-date-picker" class="native-date-picker" type="date" min="1900-01-01" max="9999-12-31" tabindex="-1" aria-hidden="true"></div></div>
         <div class="event-flags">
           <label class="all-day-field"><input id="event-all-day" type="checkbox">全天</label>
           <label class="all-day-field"><input id="event-important" type="checkbox">重要</label>
@@ -478,7 +479,11 @@
       <label class="important-field"><input id="task-important" type="checkbox">重要</label>
       <p id="form-error" class="form-error" role="alert"></p>
       <div class="dialog-footer">
-        <button id="delete-task" type="button" class="secondary-button danger-button" aria-label="删除任务" title="删除任务" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg></button>
+        <div class="task-dialog-tools">
+          <button id="delete-task" type="button" class="secondary-button danger-button" aria-label="删除任务" title="删除任务" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg></button>
+          <button id="copy-task" type="button" class="secondary-button dialog-icon-button" aria-label="复制事项" title="复制事项"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+          <button id="paste-task" type="button" class="secondary-button dialog-icon-button" aria-label="粘贴事项" title="粘贴板中暂无事项" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 12h6M9 16h4"/></svg></button>
+        </div>
         <button type="button" class="secondary-button" id="cancel-dialog">取消</button>
         <button class="primary-button" id="save-task" type="submit">添加</button>
       </div>

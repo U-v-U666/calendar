@@ -1,4 +1,5 @@
 const { chromium } = require('playwright');
+const { tapAppMenuItem } = require('./mobile-ui-helpers.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -89,7 +90,7 @@ async function main() {
     await completedCard.locator('.note-content').waitFor({ state: 'visible' });
     assert.ok((await completedCard.innerText()).includes('离线任务备注'));
     await page.getByRole('button', { name: '恢复任务：手机离线任务', exact: true }).tap();
-    await page.locator('[data-filter="active"]').tap();
+    await page.locator('[data-filter="all"]').tap();
     await page.getByRole('button', { name: '编辑任务：手机离线任务', exact: true }).tap();
     assert.equal(await page.locator('#record-notes').inputValue(), '离线任务备注');
     await page.locator('#record-notes').fill('更新后的手机备注');
@@ -103,7 +104,7 @@ async function main() {
     await page.locator('#undo').tap();
     await page.getByRole('button', { name: '编辑任务：手机离线任务', exact: true }).waitFor();
     assert.ok((await page.locator('#task-list').innerText()).includes('更新后的手机备注'));
-    await page.locator('[data-page="settings"]').tap();
+    await tapAppMenuItem(page, '[data-page="settings"]');
     const upload = text => page.locator('#backup-files').setInputFiles({ name: 'Calender.json', mimeType: 'application/json', buffer: Buffer.from(text) });
     await upload(JSON.stringify(backup));
     await page.locator('#import-dialog').waitFor({ state: 'visible' });
@@ -128,7 +129,7 @@ async function main() {
     assert.equal(await page.locator('#editor').evaluate(el => el.open), false);
     await importedToggle.tap();
     assert.equal(await importedToggle.getAttribute('aria-expanded'), 'false');
-    await page.locator('[data-page="settings"]').tap();
+    await tapAppMenuItem(page, '[data-page="settings"]');
     await upload(JSON.stringify(backup));
     await page.locator('#import-dialog').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#confirm-import').isDisabled(), true);
@@ -144,6 +145,40 @@ async function main() {
     assert.equal(exported.tasks.tasks.length, 2);
     assert.equal(exported.tasks.tasks.find(task => task.title === '电脑带来的任务').notes, longTaskNote);
     assert.equal(exported.tasks.tasks.find(task => task.title === '手机离线任务').notes, '更新后的手机备注');
+    await page.locator('#appearance-title').waitFor();
+    assert.equal(await page.locator('#theme-palette button').count(), 6);
+    assert.equal(await page.locator('#color-mode button[aria-pressed="true"]').innerText(), '跟随系统');
+    await page.locator('#color-mode button[value="dark"]').tap();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), 'dark');
+    assert.equal(await page.evaluate(() => localStorage.getItem('calender-color-mode')), 'dark');
+    await page.locator('#color-mode button[value="light"]').tap();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), 'light');
+    await page.locator('#theme-palette').getByRole('button', { name: '雾蓝', exact: true }).tap();
+    assert.equal(await page.evaluate(() => localStorage.getItem('calender-theme')), '#a8c3d6');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()), '#a8c3d6');
+    assert.equal(await page.locator('#theme-palette').getByRole('button', { name: '雾蓝', exact: true }).getAttribute('aria-pressed'), 'true');
+    const presetPrimary = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim());
+    await page.locator('#theme-color').evaluate(input => {
+      input.value = '#336699';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    assert.equal(await page.evaluate(() => localStorage.getItem('calender-theme')), '#336699');
+    assert.notEqual(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()), presetPrimary);
+    assert.equal(await page.locator('#theme-palette button[aria-pressed="true"]').count(), 0);
+    await page.locator('#color-mode button[value="dark"]').tap();
+    await page.reload();
+    await page.locator('#content').waitFor({ state: 'visible' });
+    await tapAppMenuItem(page, '[data-page="settings"]');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mode), 'dark');
+    assert.equal(await page.locator('#color-mode button[value="dark"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#theme-color').inputValue(), '#336699');
+    assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'),
+      await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim()));
+    await page.screenshot({ path: path.join(root, 'test-results', 'mobile-appearance.png'), fullPage: true });
+    await page.locator('#color-mode button[value="system"]').tap();
+    await page.locator('#theme-palette').getByRole('button', { name: '浅绿', exact: true }).tap();
+    assert.equal(await page.evaluate(() => localStorage.getItem('calender-theme')), '#a8d5ba');
+    assert.equal(await page.evaluate(() => localStorage.getItem('calender-color-mode')), 'system');
     await page.locator('[data-page="calendar"]').tap();
     await page.getByRole('button', { name: '编辑日程：电脑带来的课程', exact: true }).waitFor();
     await page.screenshot({ path: path.join(root, 'test-results', 'mobile-calendar.png'), fullPage: true });
@@ -153,10 +188,11 @@ async function main() {
     }
     await page.setViewportSize({ width: 393, height: 852 });
     await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
     await page.screenshot({ path: path.join(root, 'test-results', 'mobile-dark.png'), fullPage: true });
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
-    console.log('Mobile UI passed: touch CRUD, offline edits, restart persistence, validation, undo, import/cancel/deduplication, export and responsive layouts.');
+    console.log('Mobile UI passed: touch CRUD, offline edits, restart persistence, validation, undo, import/cancel/deduplication, export, appearance themes and responsive layouts.');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));

@@ -33,7 +33,7 @@ async function startPreview({ root = path.resolve(__dirname, '..'), port = Numbe
     }),
     fs.watch(path.join(root, 'app'), { recursive: true }, (_event, filename) => {
       const name = String(filename || '').replaceAll('\\', '/');
-      if (name.startsWith('core/') || ['calendar.js', 'lunar.js', 'holidays.js', 'categories.cjs', 'assets/icon.png'].includes(name)) schedule();
+      if (name.startsWith('core/') || name.startsWith('ui/') || ['calendar.js', 'lunar.js', 'holidays.js', 'theme.js', 'categories.cjs', 'task-selectors.js', 'calendar-entries.js', 'assets/icon.png'].includes(name)) schedule();
     }),
   ];
   for (const watcher of watchers) watcher.on('error', error => console.error('Preview watcher:', error.message));
