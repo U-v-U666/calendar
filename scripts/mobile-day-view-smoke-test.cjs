@@ -1004,7 +1004,7 @@ async function main() {
     await page.waitForTimeout(320);
     console.log('✓ 320/393 三档截图与 4 段非降级实例');
 
-    // 14b. Reduced motion, dark/custom theme, and the ongoing label on today's agenda.
+    // 14b. Reduced motion, dark/custom theme, and quiet time states on today's agenda.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await setLevel(page, 0);
     await page.locator('.day-cal-handle').tap();
@@ -1058,7 +1058,8 @@ async function main() {
       await page.waitForTimeout(220);
       const ongoingCard = page.locator('#agenda .event-card').filter({ hasText: '进行中检查' });
       assert.equal(await ongoingCard.count(), 1);
-      assert.equal(await ongoingCard.locator('.event-ongoing-label').innerText(), '进行中');
+      assert.equal(await ongoingCard.evaluate(card => card.classList.contains('is-ongoing')), true);
+      assert.equal(await ongoingCard.locator('.event-ongoing-label').count(), 0);
       assert.equal(await ongoingCard.locator('.event-ended-label').count(), 0);
       await page.getByRole('button', { name: '编辑日程：进行中检查' }).tap();
       await page.locator('#delete-record').tap();
@@ -1067,7 +1068,7 @@ async function main() {
       await page.waitForTimeout(200);
       assert.equal(await page.locator('#agenda .event-card').filter({ hasText: '进行中检查' }).count(), 0);
     }
-    console.log('✓ 减少动态效果、深色/自定义主题可辨、当前进行中条目显示“进行中”');
+    console.log('✓ 减少动态效果、深色/自定义主题可辨、当前日程不显示冗余状态文字');
 
     // 15. Midnight and minute refresh keep selection, level and scroll.
     const clockContext = await browser.newContext({

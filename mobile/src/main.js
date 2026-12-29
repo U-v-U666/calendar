@@ -320,13 +320,6 @@ function noteFold(kind, item) {
   });
   return fold;
 }
-function noteForEntry(entry) {
-  if (entry.entryType === 'task') {
-    return noteFold('tasks', { id: entry.taskId, title: entry.title, notes: entry.notes });
-  }
-  return noteFold('events', entry);
-}
-
 /* ---------- Data helpers ---------- */
 
 function rebuildEntries() {
@@ -886,31 +879,28 @@ function eventCard(entry) {
   const card = el('article', `event-card${entry.important ? ' important' : ''}${ended ? ' is-ended' : ''}${ongoing ? ' is-ongoing' : ''}`);
   card.dataset.id = entry.id;
   card.style.setProperty('--item-color', entry.color || 'var(--primary)');
-  const time = el('div', 'event-time');
+  const time = el('span', 'event-time');
   if (entry.allDay) time.append(el('span', 'all-day-text', '全天'));
   else {
     time.append(document.createTextNode(entry.startTime));
     time.append(el('small', '', entry.endTime));
   }
-  if (ended) time.append(el('small', 'event-ended-label', '已结束'));
-  else if (ongoing) time.append(el('small', 'event-ongoing-label', '进行中'));
   const body = el('button', 'record-body');
   body.type = 'button';
   body.setAttribute('aria-label', `${taskEntry ? '编辑任务计划' : '编辑日程'}：${entry.title}`);
   const title = el('span', 'record-title');
-  if (entry.important) title.append(el('span', 'important-mark'));
+  if (entry.important) {
+    const mark = el('span', 'important-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    title.append(mark);
+  }
   title.append(document.createTextNode(entry.title));
-  body.append(title);
-  const meta = el('span', 'record-meta');
-  meta.append(categoryLabel(taskEntry ? 'tasks' : 'events', taskEntry ? { categoryId: entry.categoryId } : entry, entry.color));
-  if (taskEntry) meta.append(el('span', 'meta-sep', '·'), document.createTextNode(entry.completed ? '计划任务 · 已完成' : '计划任务'));
-  if (entry.location) meta.append(el('span', 'meta-sep', '·'), document.createTextNode(entry.location));
-  body.append(meta);
-  const main = el('div', 'record-main');
-  main.append(body);
-  if (entry.notes) main.append(noteForEntry(entry));
+  const main = el('span', 'record-main');
+  main.append(title);
+  if (entry.location) main.append(el('span', 'record-meta', entry.location));
+  body.append(time, main);
   body.addEventListener('click', () => openEntryEditor(entry));
-  card.append(time, main, el('span', 'edit-hint', '›'));
+  card.append(body);
   return card;
 }
 
@@ -2509,10 +2499,6 @@ function refreshMobileAgendaTimeStates() {
     const ongoing = calendarEntryRules.isOngoingToday(entry, todayStr, now);
     card.classList.toggle('is-ended', ended);
     card.classList.toggle('is-ongoing', ongoing);
-    const time = card.querySelector('.event-time');
-    time?.querySelectorAll('.event-ended-label, .event-ongoing-label').forEach(node => node.remove());
-    if (time && ended) time.append(el('small', 'event-ended-label', '已结束'));
-    else if (time && ongoing) time.append(el('small', 'event-ongoing-label', '进行中'));
   }
   return true;
 }
@@ -2569,8 +2555,7 @@ function paintStaticIcons() {
   for (const [id, name] of Object.entries(iconsByButton)) {
     const node = $(id);
     if (node && !node.querySelector('svg')) {
-      if (id === 'day-more-button') node.insertAdjacentHTML('afterbegin', icon(name));
-      else node.innerHTML = icon(name);
+      node.innerHTML = icon(name);
     }
   }
   paintTodayIcon();

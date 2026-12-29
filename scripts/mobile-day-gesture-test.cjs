@@ -507,16 +507,15 @@ async function main() {
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 1);
     console.log('✓ 第二触点、pointercancel、失焦统一清理且后续手势可用');
 
-    // Same-data clock refresh preserves actual card nodes, details/focus and native scroll.
+    // Same-data clock refresh preserves actual card nodes, row focus and native scroll.
     await setLevel(page, 2);
-    await page.locator('#agenda .note-toggle').first().tap();
     await page.evaluate(() => {
       const host = document.querySelector('#day-content-scroll');
+      const body = document.querySelector('#agenda .record-body');
+      const card = body.closest('.event-card[data-id]');
+      body.focus();
       host.scrollTop = 100;
-      const toggle = document.querySelector('#agenda .note-toggle');
-      const card = toggle.closest('.event-card[data-id]');
-      toggle.focus();
-      window.__refreshProbe = { card, toggle, scroll: host.scrollTop, mutations: 0 };
+      window.__refreshProbe = { card, body, scroll: host.scrollTop, mutations: 0 };
       window.__refreshProbe.observer = new MutationObserver(records => { window.__refreshProbe.mutations += records.length; });
       window.__refreshProbe.observer.observe(document.querySelector('#agenda'), { childList: true });
       window.dispatchEvent(new Event('focus'));
@@ -526,8 +525,7 @@ async function main() {
       const probe = window.__refreshProbe;
       const result = {
         sameCard: probe.card === document.querySelector(`#agenda .event-card[data-id="${probe.card.dataset.id}"]`),
-        sameToggle: probe.toggle === document.activeElement,
-        open: probe.card.querySelector('details').open,
+        sameFocus: probe.body === document.activeElement,
         scroll: document.querySelector('#day-content-scroll').scrollTop,
         beforeScroll: probe.scroll,
         mutations: probe.mutations,
@@ -537,11 +535,10 @@ async function main() {
       return result;
     });
     assert.equal(refreshed.sameCard, true);
-    assert.equal(refreshed.sameToggle, true, 'focused note summary is not replaced');
-    assert.equal(refreshed.open, true);
+    assert.equal(refreshed.sameFocus, true, 'focused agenda row is not replaced');
     assert.equal(refreshed.mutations, 0, 'clock refresh does not rebuild the agenda');
     assert.ok(Math.abs(refreshed.scroll - refreshed.beforeScroll) <= 2);
-    console.log('✓ 分钟/恢复局部刷新保留卡片身份、备注、焦点和滚动');
+    console.log('✓ 分钟/恢复局部刷新保留卡片身份、焦点和滚动');
 
     // Preparing a larger temporary scrollport must not clamp a bottom scroll,
     // and committing a collapse may clamp only to the real final range.
