@@ -42,9 +42,9 @@ test('one continuous coordinate retraces every stage and confines markers to the
   for (const rows of [4, 5, 6]) {
     for (const occupancy of [56, 68]) {
       const visuals = [
-        { rowHeight: 44, viewportHeight: 44, translateY: -(rows - 1) * 44, markerOpacity: 0 },
-        { rowHeight: 44, viewportHeight: rows * 44, translateY: 0, markerOpacity: 0 },
-        { rowHeight: occupancy, viewportHeight: rows * occupancy, translateY: 0, markerOpacity: 1 },
+        { rowHeight: 44, viewportHeight: 44, agendaGap: 16, translateY: -(rows - 1) * 44, markerOpacity: 0 },
+        { rowHeight: 44, viewportHeight: rows * 44, agendaGap: 16, translateY: 0, markerOpacity: 0 },
+        { rowHeight: occupancy, viewportHeight: rows * occupancy, agendaGap: 0, translateY: 0, markerOpacity: 1 },
       ];
       const stops = model.calendarStops(visuals, rows);
       const forward = stops.flatMap((stop, index) => index ? [(stops[index - 1] + stop) / 2, stop] : [stop]);
@@ -55,6 +55,8 @@ test('one continuous coordinate retraces every stage and confines markers to the
       assert.equal(snapshots[2].rowHeight, 44);
       assert.equal(snapshots[2].markerOpacity, 0);
       assert.equal(snapshots[3].markerOpacity, 0.5);
+      assert.equal(snapshots[3].agendaGap, 8, 'agenda spacing retracts with the grid instead of jumping at the boundary');
+      assert.equal(snapshots[4].agendaGap, 0);
       assert.equal(snapshots[4].markerOpacity, 1);
       assert.ok(model.calendarVisualAtPosition(visuals, stops[2] + 100, rows).viewportHeight > visuals[2].viewportHeight);
       assert.ok(model.calendarVisualAtPosition(visuals, stops[2] + 100, rows).viewportHeight < visuals[2].viewportHeight + DAY_GESTURE.MAX_OVERSHOOT);
@@ -342,6 +344,88 @@ test('calendar visual keeps thirty-six or six rows readable and scrolls only in 
   assert.equal(week.viewportHeight, 46);
   assert.equal(week.translateY, -138);
   assert.equal(week.scrollable, false);
+});
+
+test('fullscreen budget removes agenda reserve and fills each actual 4/5/6-week month', () => {
+  for (const [month, rows] of [['2021-02', 4], ['2026-12', 5], ['2026-08', 6]]) {
+    assert.equal(model.visibleMonthWeeks(month).rowCount, rows);
+    const metrics = {
+      availableHeight: 720, regionGap: 16, chromeHeight: 100, cellWidth: 50,
+      summaryHeight: 44, listPreviewHeight: 128, rows,
+    };
+    const normal = model.computeOccupancyLayout(metrics);
+    const legacyDefault = model.computeOccupancyLayout({ ...metrics, reserveAgenda: true, fillAvailable: false });
+    assert.deepEqual(normal, legacyDefault, 'the explicit normal options retain the legacy budget');
+    assert.equal(normal.dayReserve, 172);
+    assert.equal(normal.agendaGap, 16);
+
+    const full = model.computeOccupancyLayout({ ...metrics, reserveAgenda: false, fillAvailable: true });
+    assert.equal(full.availableHeight, 720);
+    assert.equal(full.summaryHeight, 0);
+    assert.equal(full.listPreviewHeight, 0);
+    assert.equal(full.dayReserve, 0);
+    assert.equal(full.agendaGap, 0);
+    assert.equal(full.gridBudget, 620);
+    assert.equal(full.rowHeight, Math.max(full.minimumRowHeight, 620 / rows));
+    const visual = model.calendarVisual(DAY_CALENDAR_LEVEL.MONTH_OCCUPANCY, {
+      rowHeightCompact: full.rowHeightCompact,
+      rowHeightOccupancy: full.rowHeight,
+      degraded: full.degraded,
+      gridViewportHeight: full.gridBudget,
+      fillAvailable: full.fillAvailable,
+      agendaGap: full.agendaGap,
+      rows,
+    });
+    assert.equal(visual.viewportHeight, 620);
+    assert.equal(visual.agendaGap, 0);
+    assert.equal(visual.scrollable, false);
+    assert.ok(Math.abs(visual.rowHeight * rows - visual.viewportHeight) < 1e-9,
+      `${month}: fractional row heights fill the grid without a rounded leftover row`);
+  }
+});
+
+test('fullscreen short screens preserve minimum readable rows and scroll only the date grid', () => {
+  const full = model.computeOccupancyLayout({
+    availableHeight: 180, chromeHeight: 100, cellWidth: 50,
+    summaryHeight: 44, listPreviewHeight: 128, rows: 6,
+    reserveAgenda: false, fillAvailable: true,
+  });
+  assert.equal(full.gridBudget, 80);
+  assert.equal(full.dayReserve, 0);
+  assert.equal(full.degraded, true);
+  assert.equal(full.rowHeight, full.minimumRowHeight);
+  const visual = model.calendarVisual(DAY_CALENDAR_LEVEL.MONTH_OCCUPANCY, {
+    rowHeightCompact: full.rowHeightCompact,
+    rowHeightOccupancy: full.rowHeight,
+    degraded: full.degraded,
+    gridViewportHeight: full.gridBudget,
+    fillAvailable: true,
+    rows: 6,
+  });
+  assert.equal(visual.viewportHeight, 80);
+  assert.equal(visual.scrollable, true);
+  assert.ok(visual.rowHeight * 6 > visual.viewportHeight);
+
+  const zero = model.calendarVisual(DAY_CALENDAR_LEVEL.MONTH_OCCUPANCY, {
+    rowHeightCompact: 52, rowHeightOccupancy: 76, degraded: true,
+    gridViewportHeight: 0, fillAvailable: true, rows: 6,
+  });
+  assert.equal(zero.viewportHeight, 0, 'an exhausted fullscreen budget never pushes the handle below navigation');
+  assert.equal(zero.rowHeight, 76);
+  assert.equal(zero.scrollable, true);
+});
+
+test('agenda gap is a continuous geometry axis even when all other stop geometry matches', () => {
+  const visuals = [
+    { rowHeight: 52, viewportHeight: 52, agendaGap: 16, translateY: 0, markerOpacity: 0 },
+    { rowHeight: 52, viewportHeight: 260, agendaGap: 16, translateY: 0, markerOpacity: 0 },
+    { rowHeight: 52, viewportHeight: 260, agendaGap: 0, translateY: 0, markerOpacity: 1 },
+  ];
+  assert.deepEqual(model.calendarStops(visuals, 5), [0, 208, 224]);
+  const middle = model.calendarVisualAtPosition(visuals, 216, 5);
+  assert.equal(middle.agendaGap, 8);
+  assert.equal(middle.markerOpacity, 0.5);
+  assert.equal(model.calendarPositionForVisual(visuals, middle, 5), 216);
 });
 
 test('gesture constants are centralized for device tuning', () => {

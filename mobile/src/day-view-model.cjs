@@ -165,7 +165,8 @@
     const viewport = (Number(to.viewportHeight) || 0) - (Number(from.viewportHeight) || 0);
     const row = ((Number(to.rowHeight) || 0) - (Number(from.rowHeight) || 0)) * Math.max(1, Number(rows) || 1);
     const translate = (Number(to.translateY) || 0) - (Number(from.translateY) || 0);
-    const candidates = [viewport, row, translate];
+    const agendaGap = (Number(to.agendaGap) || 0) - (Number(from.agendaGap) || 0);
+    const candidates = [viewport, row, translate, agendaGap];
     return candidates.reduce((chosen, value) => Math.abs(value) > Math.abs(chosen) ? value : chosen, 0);
   }
 
@@ -193,6 +194,7 @@
       position: value,
       rowHeight: lerp(from.rowHeight, to.rowHeight, progress),
       viewportHeight: lerp(from.viewportHeight, to.viewportHeight, progress),
+      agendaGap: lerp(from.agendaGap || 0, to.agendaGap || 0, progress),
       translateY: lerp(from.translateY || 0, to.translateY || 0, progress),
       scrollTop: lerp(from.scrollTop || 0, to.scrollTop || 0, progress),
       markerOpacity: lerp(from.markerOpacity ?? 0, to.markerOpacity ?? (segment === 1 ? 1 : 0), markerProgress),
@@ -213,7 +215,7 @@
     let position = 0, bestError = Infinity;
     for (let segment = 0; segment < 2; segment++) {
       const from = visuals[segment], to = visuals[segment + 1];
-      const axes = [['viewportHeight', 1], ['rowHeight', rows], ['translateY', 1]];
+      const axes = [['viewportHeight', 1], ['rowHeight', rows], ['translateY', 1], ['agendaGap', 1]];
       let dot = 0, length = 0;
       for (const [key, scale] of axes) {
         const delta = ((to[key] || 0) - (from[key] || 0)) * scale;
@@ -361,31 +363,37 @@
     rowHeightOccupancy = DAY_LAYOUT.ROW_8,
     degraded = false,
     gridViewportHeight = 0,
+    fillAvailable = false,
+    agendaGap = 0,
     rows = DAY_LAYOUT.ROWS,
   } = {}) {
     const current = clamp(Math.round(Number(level) || 0), 0, 2);
     const compact = Math.max(1, Number(rowHeightCompact) || DAY_LAYOUT.ROW_COMPACT);
     const occupancy = Math.max(1, Number(rowHeightOccupancy) || DAY_LAYOUT.ROW_8);
     const totalRows = Math.max(1, Number(rows) || DAY_LAYOUT.ROWS);
+    const normalGap = Math.max(0, Number(agendaGap) || 0);
     if (current === DAY_CALENDAR_LEVEL.WEEK) {
       return {
         rowHeight: compact,
         viewportHeight: compact,
+        agendaGap: normalGap,
         translateY: -clamp(Math.round(Number(rowIndex) || 0), 0, totalRows - 1) * compact,
         scrollable: false,
       };
     }
+    const fullscreen = current === DAY_CALENDAR_LEVEL.MONTH_OCCUPANCY && fillAvailable;
     const rowHeight = current === DAY_CALENDAR_LEVEL.MONTH_COMPACT ? compact : occupancy;
     const fullHeight = rowHeight * totalRows;
     const budget = Math.max(0, Number(gridViewportHeight) || 0);
-    const viewportHeight = degraded
-      ? Math.max(compact, Math.min(budget, fullHeight))
-      : fullHeight;
+    const viewportHeight = fullscreen
+      ? budget
+      : degraded ? Math.max(compact, Math.min(budget, fullHeight)) : fullHeight;
     return {
       rowHeight,
       viewportHeight,
+      agendaGap: fullscreen ? 0 : normalGap,
       translateY: 0,
-      scrollable: Boolean(degraded && viewportHeight < fullHeight - 0.5),
+      scrollable: Boolean(viewportHeight < fullHeight - 0.5),
     };
   }
 
@@ -397,6 +405,8 @@
     bottomOverlap = 0,
     regionGap = 0,
     availableHeight,
+    reserveAgenda = true,
+    fillAvailable = false,
     summaryHeight = 0,
     listPreviewHeight = DAY_LAYOUT.LIST_PREVIEW_DEFAULT,
     chromeHeight = 0,
@@ -409,6 +419,7 @@
     dateLunarGap = DAY_LAYOUT.DATE_LUNAR_GAP,
     markerSize = DAY_LAYOUT.MARKER_SIZE,
     markerGap = DAY_LAYOUT.MARKER_GAP,
+    markerRowGap = markerGap,
     minMarkerGap = DAY_LAYOUT.MARKER_GAP_MIN,
     cellPaddingY = DAY_LAYOUT.CELL_PADDING_Y,
     markerBottom = DAY_LAYOUT.MARKER_BOTTOM,
@@ -425,8 +436,10 @@
       ? availableHeight
       : (Number(viewportHeight) || 0) - (Number(panelTop) || 0) - (Number(bottomOverlap) || 0) - (Number(regionGap) || 0);
     const available = Math.max(0, usableAvailable);
-    const summaryReserve = Math.max(0, Number(summaryHeight) || 0);
-    const listPreview = Math.max(DAY_LAYOUT.LIST_PREVIEW_MIN, Number(listPreviewHeight) || DAY_LAYOUT.LIST_PREVIEW_DEFAULT);
+    const summaryReserve = reserveAgenda ? Math.max(0, Number(summaryHeight) || 0) : 0;
+    const listPreview = reserveAgenda
+      ? Math.max(DAY_LAYOUT.LIST_PREVIEW_MIN, Number(listPreviewHeight) || DAY_LAYOUT.LIST_PREVIEW_DEFAULT)
+      : 0;
     const reserve = summaryReserve + listPreview;
     const calendarBudget = Math.max(0, available - reserve);
 
@@ -454,7 +467,8 @@
     const markersFitWidth = markerWidth(2, twoColumnGap) <= widthBudget + 0.01;
     const fourRows = fourColumnsFit ? 1 : 2;
     const usedGap = fourColumnsFit ? fourColumnGap : twoColumnGap;
-    const gridHeight = rowCount => rowCount * markerBox + Math.max(0, rowCount - 1) * usedGap;
+    const usedRowGap = Math.max(0, Number(markerRowGap) || 0);
+    const gridHeight = rowCount => rowCount * markerBox + Math.max(0, rowCount - 1) * usedRowGap;
 
     const baseCompact = Math.max(Number(rowHeightCompact) || DAY_LAYOUT.ROW_COMPACT, Number(rowHeightWeek) || DAY_LAYOUT.ROW_WEEK);
     const compactContent = dateContentHeight + topPadding + bottomPadding;
@@ -487,27 +501,40 @@
       degraded = true;
     }
 
+    const gridBudget = Math.max(0, calendarBudget - chromeHeight);
+    const minimumRowHeight = rowHeight;
+    if (fillAvailable) rowHeight = Math.max(minimumRowHeight, gridBudget / totalRows);
+
     return {
       availableHeight: available,
+      reserveAgenda: Boolean(reserveAgenda),
+      fillAvailable: Boolean(fillAvailable),
+      agendaGap: reserveAgenda ? Math.max(0, Number(regionGap) || 0) : 0,
       dayReserve: reserve,
       listPreviewHeight: listPreview,
       calendarBudget,
       chromeHeight,
-      gridBudget: Math.max(0, calendarBudget - chromeHeight),
+      gridBudget,
       required8,
       required4,
       slotCount,
       rowHeight,
+      minimumRowHeight,
       degraded,
       markersFitWidth,
       markerColumns: slotCount === 8 ? 4 : (fourColumnsFit ? 4 : 2),
       markerRows: slotCount === 8 ? 2 : fourRows,
       markerSize: marker,
       markerGap: usedGap,
+      markerRowGap: usedRowGap,
+      markerGridHeight: gridHeight(slotCount === 8 ? 2 : fourRows),
       markerBox,
       dateLineHeight,
       lunarLineHeight,
       dateContentHeight,
+      dateMarkerGap: verticalGap,
+      cellPaddingY: topPadding,
+      markerBottom: bottomPadding,
       rowHeightWeek: rowCompact,
       rowHeightCompact: rowCompact,
       rowHeight4: row4,

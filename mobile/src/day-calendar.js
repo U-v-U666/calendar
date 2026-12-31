@@ -1,5 +1,4 @@
 import dates from '../../app/calendar.js';
-import icons from '../../app/ui/icons.js';
 import lunar from '../../app/lunar.js';
 import holidays from '../../app/holidays.js';
 import model from './day-view-model.cjs';
@@ -36,7 +35,6 @@ function clockLabel(hour) {
 export function createDayCalendar({
   element,
   contentScrollElement = null,
-  navigationElement = null,
   getSelectedDate,
   getToday,
   getEntries,
@@ -59,6 +57,9 @@ export function createDayCalendar({
     dragOffsetY: 0,
     lastDirection: 1,
     degraded: false,
+    heightConstrained: false,
+    hostHeight: 0,
+    chromeHeight: 0,
     mounted: false,
     animating: false,
     targetLevel: null,
@@ -70,7 +71,6 @@ export function createDayCalendar({
 
   let built = false;
   let titleNode;
-  let navigationNode;
   let viewportNode;
   let trackNode;
   let handleNode;
@@ -101,6 +101,11 @@ export function createDayCalendar({
   let pendingUpdate = false;
   let pendingLayout = false;
   let mountedListeners = [];
+  let agendaGeometry = null;
+  let restoreFullscreenPanelStyles = null;
+  let fullscreenPanelAriaHidden = null;
+  let fullscreenPanelInert = false;
+  let agendaFocusPending = false;
 
   function bound(target, type, handler, options) {
     target.addEventListener(type, handler, options);
@@ -114,6 +119,143 @@ export function createDayCalendar({
     mountedListeners = [];
   }
 
+  function captureInlineStyles(node, properties) {
+    if (!node) return () => {};
+    const saved = properties.map(name => [name, node.style.getPropertyValue(name), node.style.getPropertyPriority(name)]);
+    return () => {
+      for (const [name, value, priority] of saved) {
+        if (value) node.style.setProperty(name, value, priority);
+        else node.style.removeProperty(name);
+      }
+    };
+  }
+
+  function cacheAgendaGeometry() {
+    const host = element.parentElement;
+    const panel = contentScrollElement?.closest('#day-panel');
+    if (!host || !panel || motion?.isActive()) return;
+    const offscreen = host.classList.contains('is-month-fullscreen') || host.classList.contains('is-height-constrained');
+    if (offscreen) {
+      // Vertical size/scroll belongs to the last normal-flow measurement, but
+      // horizontal geometry must follow a fullscreen resize before a reverse drag.
+      if (agendaGeometry) {
+        agendaGeometry.left = 0;
+        agendaGeometry.width = host.clientWidth;
+        panel.style.left = '0px';
+        panel.style.width = `${agendaGeometry.width}px`;
+      }
+      return;
+    }
+    // Remounting an already-fullscreen calendar temporarily leaves the panel
+    // below a full-height grid in normal flow, where flex can shrink it to zero.
+    // Retain the last real normal geometry instead of caching that transient 0.
+    if (state.level === LEVEL.MONTH_OCCUPANCY && agendaGeometry) {
+      agendaGeometry.left = 0;
+      agendaGeometry.width = host.clientWidth;
+      return;
+    }
+    const hostBox = host.getBoundingClientRect();
+    const panelBox = panel.getBoundingClientRect();
+    if (panelBox.width <= 0 && panelBox.height <= 0) return;
+    agendaGeometry = {
+      date: getSelectedDate(),
+      left: panelBox.left - hostBox.left,
+      width: panelBox.width,
+      height: panelBox.height > 1 ? panelBox.height : DAY_LIST_PREVIEW_MIN,
+      scrollTop: contentScrollElement?.scrollTop || 0,
+    };
+  }
+
+  function setAgendaAccessibility(hidden) {
+    const panel = contentScrollElement?.closest('#day-panel');
+    if (!panel) return;
+    if (hidden) {
+      if (agendaFocusPending || panel.contains(document.activeElement)) handleNode?.focus({ preventScroll: true });
+      agendaFocusPending = false;
+      panel.inert = true;
+      panel.setAttribute('aria-hidden', 'true');
+    } else {
+      panel.inert = fullscreenPanelInert;
+      if (fullscreenPanelAriaHidden == null) panel.removeAttribute('aria-hidden');
+      else panel.setAttribute('aria-hidden', fullscreenPanelAriaHidden);
+    }
+  }
+
+  function prepareAgendaForMotion() {
+    const host = element.parentElement;
+    const panel = contentScrollElement?.closest('#day-panel');
+    if (!host || !panel) return;
+    // Reparenting the panel into its clipping scene can blur a focused row.
+    // Remember it now so a final fullscreen commit can move focus to the handle.
+    if (panel.contains(document.activeElement)) agendaFocusPending = true;
+    cacheAgendaGeometry();
+    if (!host.classList.contains('is-month-fullscreen') && !host.classList.contains('is-height-constrained')) return;
+    // Stable fullscreen keeps the panel measurable but hidden. Preparation
+    // restores paint and interaction without changing the committed host class;
+    // the same interpolated grid/gap geometry then brings it back on screen.
+    setAgendaAccessibility(false);
+    panel.style.visibility = 'visible';
+    panel.style.pointerEvents = 'auto';
+  }
+
+  function syncCommittedLevel() {
+    const host = element.parentElement;
+    const panel = contentScrollElement?.closest('#day-panel');
+    if (!host || !panel) return;
+    const fullscreen = Boolean(state.mounted && state.level === LEVEL.MONTH_OCCUPANCY
+      && state.targetLevel == null && !state.animating && !state.dragging);
+    const heightConstrained = Boolean(state.mounted && state.heightConstrained);
+    const hideAgenda = fullscreen || heightConstrained;
+    const hadOffscreenState = host.classList.contains('is-month-fullscreen')
+      || host.classList.contains('is-height-constrained') || Boolean(restoreFullscreenPanelStyles);
+    if (hideAgenda) {
+      if (!agendaGeometry) cacheAgendaGeometry();
+      if (!restoreFullscreenPanelStyles) {
+        restoreFullscreenPanelStyles = captureInlineStyles(panel,
+          ['left', 'width', 'height', 'flex', 'visibility', 'pointer-events']);
+        fullscreenPanelAriaHidden = panel.getAttribute('aria-hidden');
+        fullscreenPanelInert = panel.inert;
+      }
+      const geometry = agendaGeometry || {
+        left: 0,
+        width: host.clientWidth,
+        height: Math.max(DAY_LIST_PREVIEW_MIN, panel.getBoundingClientRect().height),
+        scrollTop: contentScrollElement?.scrollTop || 0,
+        date: getSelectedDate(),
+      };
+      agendaGeometry = geometry;
+      host.classList.toggle('is-month-fullscreen', fullscreen);
+      host.classList.toggle('is-height-constrained', heightConstrained);
+      panel.style.left = `${geometry.left}px`;
+      panel.style.width = `${geometry.width}px`;
+      panel.style.height = `${Math.max(1, geometry.height)}px`;
+      panel.style.flex = 'none';
+      panel.style.visibility = 'hidden';
+      panel.style.pointerEvents = 'none';
+      setAgendaAccessibility(true);
+      return;
+    }
+
+    host.classList.remove('is-month-fullscreen', 'is-height-constrained');
+    if (restoreFullscreenPanelStyles) {
+      restoreFullscreenPanelStyles();
+      restoreFullscreenPanelStyles = null;
+    }
+    if (hadOffscreenState) {
+      setAgendaAccessibility(false);
+      if (contentScrollElement && agendaGeometry) {
+        const scrollTop = agendaGeometry.date === getSelectedDate()
+          ? agendaGeometry.scrollTop
+          : contentScrollElement.scrollTop;
+        contentScrollElement.scrollTop = scrollTop;
+      }
+      if (state.mounted || state.level !== LEVEL.MONTH_OCCUPANCY) agendaGeometry = null;
+      fullscreenPanelAriaHidden = null;
+      fullscreenPanelInert = false;
+    }
+    agendaFocusPending = false;
+  }
+
   function ensureDom() {
     if (built) return;
     built = true;
@@ -124,23 +266,10 @@ export function createDayCalendar({
     element.dataset.degraded = 'false';
     element.dataset.today = getToday();
 
-    const head = document.createElement('div');
-    head.className = 'day-cal-head';
-    const previous = document.createElement('button');
-    previous.type = 'button';
-    previous.className = 'icon-button quiet day-cal-nav day-cal-prev';
-    previous.setAttribute('aria-label', '上一周');
-    previous.innerHTML = icons.svg('left');
-    const title = document.createElement('div');
+    const title = document.createElement('span');
     title.id = 'day-calendar-title';
-    title.className = 'day-cal-title';
+    title.className = 'sr-only';
     title.setAttribute('aria-live', 'polite');
-    const next = document.createElement('button');
-    next.type = 'button';
-    next.className = 'icon-button quiet day-cal-nav day-cal-next';
-    next.setAttribute('aria-label', '下一周');
-    next.innerHTML = icons.svg('right');
-    head.append(previous, title, next);
 
     const weekdays = document.createElement('div');
     weekdays.className = 'day-cal-weekdays';
@@ -176,10 +305,7 @@ export function createDayCalendar({
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
 
-    if (navigationElement) navigationElement.append(head);
-    else element.append(head);
-    element.append(weekdays, clip, handle, status);
-    navigationNode = head;
+    element.append(title, weekdays, clip, handle, status);
     titleNode = title;
     viewportNode = viewport;
     trackNode = track;
@@ -187,6 +313,7 @@ export function createDayCalendar({
     statusNode = status;
     motion = createDayCalendarMotion({
       element, clip, viewport, track, handle, contentScrollElement,
+      getContentLayout: () => state.layout?.fullscreenLayout,
       getRows: () => rows, overshoot: model.DAY_GESTURE.MAX_OVERSHOOT,
     });
   }
@@ -233,7 +360,7 @@ export function createDayCalendar({
         const allDay = document.createElement('span');
         allDay.className = 'day-cell-allday is-empty';
         allDay.setAttribute('aria-hidden', 'true');
-        top.append(number);
+        top.append(selection, number);
         const lunarInfo = day.disabled ? null : lunar.getLunar(day.date);
         const lunarLine = document.createElement('span');
         lunarLine.className = 'day-cell-lunar';
@@ -249,7 +376,10 @@ export function createDayCalendar({
         markerCell.dataset.date = day.date;
         markerCell.append(allDay, slots);
         markers.append(markerCell);
-        cell.append(selection, top, lunarLine);
+        const content = document.createElement('span');
+        content.className = 'day-cell-content';
+        content.append(top, lunarLine);
+        cell.append(content);
         cell._lunarInfo = lunarInfo;
         cell._selection = selection;
         cell._allDayMarker = allDay;
@@ -376,24 +506,11 @@ export function createDayCalendar({
     lastPaintKey = paintKey;
   }
 
-  function updateTitleAndNavigation() {
+  function updateTitle() {
     if (!titleNode) return;
     const [year, month] = state.gridMonth.split('-').map(Number);
     titleNode.textContent = `${year}年 ${month}月`;
     onMonthChange(state.gridMonth);
-    const selected = getSelectedDate();
-    const previous = navigationNode.querySelector('.day-cal-prev');
-    const next = navigationNode.querySelector('.day-cal-next');
-    const labelPrevious = state.level === LEVEL.WEEK ? '上一周' : '上个月';
-    const labelNext = state.level === LEVEL.WEEK ? '下一周' : '下个月';
-    if (previous) {
-      previous.setAttribute('aria-label', labelPrevious);
-      previous.disabled = !model.calendarNavigation(state.level, selected, state.browseMonth, -1);
-    }
-    if (next) {
-      next.setAttribute('aria-label', labelNext);
-      next.disabled = !model.calendarNavigation(state.level, selected, state.browseMonth, 1);
-    }
   }
 
   function updateHandle() {
@@ -435,6 +552,7 @@ export function createDayCalendar({
       position: visual.position,
       rowHeight: visual.rowHeight,
       viewportHeight: visual.viewportHeight,
+      agendaGap: Math.max(0, Number(visual.agendaGap) || 0),
       translateY: visual.translateY,
       scrollTop: visual.scrollTop || 0,
       scrollable: Boolean(visual.scrollable),
@@ -456,12 +574,15 @@ export function createDayCalendar({
 
   function prepareTransientRows(from, to = from, visuals = motionVisuals(from)) {
     activeVisuals = visuals;
+    prepareAgendaForMotion();
     motion.prepare(from, [...visuals, to]);
   }
 
   function applyVisual(visual, { transient = false } = {}) {
     if (!visual || !viewportNode || !trackNode) return;
     appliedVisual = copyVisual(visual);
+    state.degraded = appliedVisual.scrollable;
+    element.dataset.degraded = String(state.degraded);
     if (transient) {
       if (!motion.isActive()) prepareTransientRows(appliedVisual);
       motion.render(appliedVisual);
@@ -477,33 +598,61 @@ export function createDayCalendar({
   }
 
   function fallbackLayout() {
-    return {
+    const rowHeight = state.slotCount === 4 ? model.DAY_LAYOUT.ROW_4 : model.DAY_LAYOUT.ROW_8;
+    const shared = {
       rowHeightCompact: model.DAY_LAYOUT.ROW_COMPACT,
-      rowHeight: state.slotCount === 4 ? model.DAY_LAYOUT.ROW_4 : model.DAY_LAYOUT.ROW_8,
+      rowHeight,
+      minimumRowHeight: rowHeight,
       rowHeightWeek: model.DAY_LAYOUT.ROW_WEEK,
       degraded: false,
       gridBudget: 0,
+      slotCount: state.slotCount,
       markerGap: model.DAY_LAYOUT.MARKER_GAP,
       markerSize: model.DAY_LAYOUT.MARKER_SIZE,
       markerBox: model.DAY_LAYOUT.MARKER_SIZE * Math.SQRT2,
     };
+    return {
+      normalLayout: { ...shared, fillAvailable: false, agendaGap: 16 },
+      fullscreenLayout: {
+        ...shared,
+        fillAvailable: true,
+        agendaGap: 0,
+        gridBudget: state.rowCount * rowHeight,
+      },
+    };
   }
 
-  function visualForLevel(level = state.level) {
-    const layout = state.layout || fallbackLayout();
+  function visualForLevel(level = state.level, layouts = state.layout || fallbackLayout()) {
+    const fallback = fallbackLayout();
+    const layout = (level === LEVEL.MONTH_OCCUPANCY ? layouts.fullscreenLayout : layouts.normalLayout)
+      || (level === LEVEL.MONTH_OCCUPANCY ? fallback.fullscreenLayout : fallback.normalLayout);
     const rowIndex = level === LEVEL.WEEK ? selectedRowIndex() : 0;
     const visual = model.calendarVisual(level, {
       rowIndex,
       rowHeightCompact: layout.rowHeightCompact || model.DAY_LAYOUT.ROW_COMPACT,
-      rowHeightOccupancy: layout.rowHeight || fallbackLayout().rowHeight,
+      rowHeightOccupancy: layout.rowHeight || model.DAY_LAYOUT.ROW_8,
       degraded: Boolean(layout.degraded),
       gridViewportHeight: layout.gridBudget || 0,
+      fillAvailable: level === LEVEL.MONTH_OCCUPANCY && Boolean(layout.fillAvailable),
+      agendaGap: layout.agendaGap || 0,
       rows: state.rowCount,
     });
-    const maxScroll = Math.max(0, state.rowCount * visual.rowHeight - visual.viewportHeight);
+    if (state.heightConstrained) {
+      // Once even chrome plus one readable week does not fit, cap every stage's
+      // viewport to the space above the anchored 44px handle. Rows keep their
+      // readable height and scroll; neither the grid nor handle may push below
+      // the visible host/navigation boundary.
+      const budget = Math.max(0, state.hostHeight - state.chromeHeight);
+      visual.viewportHeight = Math.min(visual.viewportHeight, budget);
+      const contentHeight = (level === LEVEL.WEEK ? 1 : state.rowCount) * visual.rowHeight;
+      visual.scrollable = visual.viewportHeight < contentHeight - 0.5;
+    }
+    const contentHeight = (level === LEVEL.WEEK ? 1 : state.rowCount) * visual.rowHeight;
+    const maxScroll = Math.max(0, contentHeight - visual.viewportHeight);
     return {
       ...visual,
-      scrollTop: visual.scrollable ? Math.min(maxScroll, selectedRowIndex() * visual.rowHeight) : 0,
+      scrollTop: visual.scrollable && level !== LEVEL.WEEK
+        ? Math.min(maxScroll, selectedRowIndex() * visual.rowHeight) : 0,
       markerOpacity: level === LEVEL.MONTH_OCCUPANCY ? 1 : 0,
     };
   }
@@ -548,7 +697,7 @@ export function createDayCalendar({
 
   function positionMonthScroll() {
     if (!viewportNode || !state.layout) return;
-    const rowHeight = state.level === LEVEL.MONTH_COMPACT ? state.layout.rowHeightCompact : state.layout.rowHeight;
+    const rowHeight = visualForLevel(state.level).rowHeight;
     const max = Math.max(0, rows.length * rowHeight - viewportNode.clientHeight);
     const target = Math.min(max, Math.max(0, selectedRowIndex() * rowHeight));
     if (Math.abs(viewportNode.scrollTop - target) > 1) viewportNode.scrollTop = target;
@@ -562,6 +711,7 @@ export function createDayCalendar({
     const nextLevel = Math.max(0, Math.min(2, Math.round(Number(target) || 0)));
     const previousLevel = state.targetLevel ?? state.level;
     const stableFrom = visualForLevel(state.level);
+    cacheAgendaGeometry();
     if (nextLevel === LEVEL.WEEK) {
       state.browseMonth = model.monthKey(getSelectedDate());
       ensureGrid();
@@ -586,9 +736,10 @@ export function createDayCalendar({
       state.level = nextLevel;
       state.targetLevel = null;
       applyVisual(to);
+      syncCommittedLevel();
       applyRowInert();
       updateHandle();
-      updateTitleAndNavigation();
+      updateTitle();
       if (nextLevel === LEVEL.WEEK) {
         if (viewportNode) viewportNode.scrollTop = 0;
       }
@@ -608,6 +759,7 @@ export function createDayCalendar({
     if (state.dragging) state.dragging = false;
     if (target === state.level && !state.animating) {
       if (motion.isActive()) applyVisual(visualForLevel(target));
+      syncCommittedLevel();
       applyRowInert();
       updateHandle();
       return;
@@ -740,6 +892,7 @@ export function createDayCalendar({
       applyRowInert();
       scheduleLayout();
     }
+    syncCommittedLevel();
   }
 
   function suppressNextClick() {
@@ -838,7 +991,6 @@ export function createDayCalendar({
       return;
     }
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.day-cal-nav')) return;
     const now = performance.now();
     const handle = Boolean(target?.closest('.day-cal-handle'));
     const cell = Boolean(target?.closest('.day-cell'));
@@ -948,10 +1100,6 @@ export function createDayCalendar({
     }
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
-    const previous = target.closest('.day-cal-prev');
-    if (previous) { navigateCalendar(-1); return; }
-    const next = target.closest('.day-cal-next');
-    if (next) { navigateCalendar(1); return; }
     if (target.closest('.day-cal-handle')) { toggleHandle(); return; }
     const cell = target.closest('.day-cell');
     if (!cell || cell.disabled || cell.closest('[inert]')) return;
@@ -986,13 +1134,17 @@ export function createDayCalendar({
   }
 
   function measureMetrics() {
+    cacheAgendaGeometry();
     const style = getComputedStyle(element);
+    const host = element.parentElement;
     const viewportHeight = window.visualViewport?.height || window.innerHeight;
     const rootRect = element.getBoundingClientRect();
     const panelTop = Math.max(0, rootRect.top);
     const nav = document.querySelector('.bottom-nav');
     const bottomOverlap = nav ? Math.max(0, nav.getBoundingClientRect().height) : 0;
-    const regionGap = parseFloat(getComputedStyle(element.parentElement).rowGap) || 0;
+    // The fixed custom property remains the normal budget gap even while the
+    // committed fullscreen class sets the host's actual gap to zero.
+    const regionGap = readPx(getComputedStyle(host), '--day-region-gap', 16);
     const panel = document.getElementById('day-panel');
     const summary = panel?.querySelector('.day-heading');
     const panelStyle = panel ? getComputedStyle(panel) : null;
@@ -1002,7 +1154,6 @@ export function createDayCalendar({
     const agendaCards = document.querySelectorAll('#agenda .event-card');
     const firstCardHeight = agendaCards[0]?.getBoundingClientRect().height || 0;
     const listPreviewHeight = Math.max(DAY_LIST_PREVIEW_MIN, firstCardHeight + DAY_LIST_PREVIEW_NEXT + 12);
-    const head = element.querySelector('.day-cal-head');
     const weekdays = element.querySelector('.day-cal-weekdays');
     const handle = element.querySelector('.day-cal-handle');
     const gap = readPx(style, 'row-gap', 0);
@@ -1010,8 +1161,8 @@ export function createDayCalendar({
     const borderBottom = readPx(style, 'border-bottom-width', 0);
     const paddingTop = readPx(style, 'padding-top', 0);
     const paddingBottom = readPx(style, 'padding-bottom', 0);
-    const chromeHeight = (head?.offsetHeight || 0) + (weekdays?.offsetHeight || 0) + (handle?.offsetHeight || 0)
-      + paddingTop + paddingBottom + borderTop + borderBottom + gap * (head ? 3 : 2);
+    const chromeHeight = (weekdays?.offsetHeight || 0) + (handle?.offsetHeight || 0)
+      + paddingTop + paddingBottom + borderTop + borderBottom + gap * 2;
     const cellPaddingX = readPx(style, '--day-cell-pad-x', 0);
     const viewportWidth = viewportNode?.clientWidth || 0;
     const sampleCell = trackNode?.querySelector('.day-cell');
@@ -1028,7 +1179,7 @@ export function createDayCalendar({
       panelTop,
       bottomOverlap,
       regionGap,
-      availableHeight: Math.max(0, element.parentElement.clientHeight - regionGap),
+      hostHeight: host.clientHeight,
       summaryHeight,
       listPreviewHeight,
       chromeHeight,
@@ -1040,6 +1191,7 @@ export function createDayCalendar({
       dateLunarGap: readPx(style, '--day-date-lunar-gap', model.DAY_LAYOUT.DATE_LUNAR_GAP),
       markerSize: readPx(style, '--day-marker-size', model.DAY_LAYOUT.MARKER_SIZE),
       markerGap: readPx(style, '--day-marker-gap', model.DAY_LAYOUT.MARKER_GAP),
+      markerRowGap: readPx(style, '--day-marker-row-gap', model.DAY_LAYOUT.MARKER_GAP),
       minMarkerGap: readPx(style, '--day-marker-gap-min', model.DAY_LAYOUT.MARKER_GAP_MIN),
       dateMarkerGap: readPx(style, '--day-date-marker-gap', model.DAY_LAYOUT.DATE_MARKER_GAP),
       markerBottom: readPx(style, '--day-marker-bottom', model.DAY_LAYOUT.MARKER_BOTTOM),
@@ -1056,38 +1208,67 @@ export function createDayCalendar({
 
   function applyLayout(layout) {
     const previousSlotCount = state.slotCount;
+    const markerLayout = layout.fullscreenLayout;
     state.layout = layout;
-    state.slotCount = layout.slotCount;
-    state.degraded = layout.degraded;
-    element.dataset.slotCount = String(layout.slotCount);
-    element.dataset.degraded = String(layout.degraded);
-    element.style.setProperty('--day-row-h', `${layout.rowHeight}px`);
-    element.style.setProperty('--day-marker-gap-used', `${layout.markerGap}px`);
-    element.style.setProperty('--day-marker-box', `${layout.markerBox}px`);
-    element.style.setProperty('--day-marker-columns', String(layout.markerColumns));
-    if (previousSlotCount !== layout.slotCount) lastPaintKey = '';
+    // Occupancy markers are painted only for the third stage (including its
+    // animated interval), so their density always comes from the full budget.
+    state.slotCount = markerLayout.slotCount;
+    element.dataset.slotCount = String(markerLayout.slotCount);
+    element.style.setProperty('--day-marker-gap-used', `${markerLayout.markerGap}px`);
+    element.style.setProperty('--day-marker-row-gap-used', `${markerLayout.markerRowGap}px`);
+    element.style.setProperty('--day-marker-size-used', `${markerLayout.markerSize}px`);
+    element.style.setProperty('--day-marker-box', `${markerLayout.markerBox}px`);
+    element.style.setProperty('--day-marker-columns', String(markerLayout.markerColumns));
+    if (previousSlotCount !== markerLayout.slotCount) lastPaintKey = '';
     if (!state.dragging && !state.animating) {
       applyVisual(visualForLevel(state.level));
       if (state.level !== LEVEL.WEEK && state.degraded) positionMonthScroll();
       else if (viewportNode && state.level === LEVEL.WEEK) viewportNode.scrollTop = 0;
+      syncCommittedLevel();
     }
     onLayoutChange(layout);
   }
 
   function measureAndApplyLayout() {
     if (!state.mounted || !trackNode || document.querySelector('dialog[open]')) return;
-    if (state.dragging || state.animating) {
+    if (state.dragging || state.animating || motion?.isActive()) {
       pendingLayout = true;
       return;
     }
     if (element.offsetParent === null) return;
     pendingLayout = false;
     const metrics = measureMetrics();
-    const layout = model.computeOccupancyLayout(metrics);
+    const normalLayout = model.computeOccupancyLayout({
+      ...metrics,
+      availableHeight: Math.max(0, metrics.hostHeight - metrics.regionGap),
+      reserveAgenda: true,
+      fillAvailable: false,
+      currentSlotCount: state.layout?.normalLayout?.slotCount ?? metrics.currentSlotCount,
+    });
+    const fullscreenLayout = model.computeOccupancyLayout({
+      ...metrics,
+      availableHeight: metrics.hostHeight,
+      reserveAgenda: false,
+      fillAvailable: true,
+      currentSlotCount: state.layout?.fullscreenLayout?.slotCount ?? metrics.currentSlotCount,
+    });
+    const layout = { normalLayout, fullscreenLayout };
+    state.hostHeight = metrics.hostHeight;
+    state.chromeHeight = metrics.chromeHeight;
+    state.heightConstrained = metrics.hostHeight < metrics.chromeHeight + model.DAY_LAYOUT.ROW_COMPACT;
+    const stageVisuals = [LEVEL.WEEK, LEVEL.MONTH_COMPACT, LEVEL.MONTH_OCCUPANCY]
+      .map(level => visualForLevel(level, layout));
     const nextKey = [
-      layout.slotCount, layout.rowHeight, layout.degraded, layout.markerGap, layout.markerColumns,
-      layout.rowHeightCompact, layout.markerSize, layout.fontSize, state.rowCount,
-      Math.round(layout.gridBudget), Math.round(layout.calendarBudget), Math.round(layout.dayReserve),
+      metrics.hostHeight, metrics.chromeHeight, metrics.regionGap, state.rowCount, state.heightConstrained,
+      normalLayout.slotCount, normalLayout.rowHeight, normalLayout.rowHeightCompact, normalLayout.degraded,
+      normalLayout.gridBudget, normalLayout.calendarBudget, normalLayout.dayReserve,
+      normalLayout.markerGap, normalLayout.markerColumns, normalLayout.markerSize, normalLayout.fontSize,
+      fullscreenLayout.slotCount, fullscreenLayout.rowHeight, fullscreenLayout.minimumRowHeight,
+      fullscreenLayout.degraded, fullscreenLayout.gridBudget, fullscreenLayout.calendarBudget,
+      fullscreenLayout.dayReserve, fullscreenLayout.markerGap, fullscreenLayout.markerColumns,
+      fullscreenLayout.markerRowGap, fullscreenLayout.markerSize, fullscreenLayout.dateContentHeight,
+      fullscreenLayout.dateMarkerGap, fullscreenLayout.cellPaddingY, fullscreenLayout.markerBottom,
+      ...stageVisuals.map(visual => visual.scrollable),
     ].join('|');
     if (nextKey === lastLayoutKey) return;
     lastLayoutKey = nextKey;
@@ -1237,6 +1418,7 @@ export function createDayCalendar({
     state.gridMonth = '';
     lastPaintKey = '';
     setVisualLevel(state.level);
+    cacheAgendaGeometry();
     bindEvents();
     update();
     scheduleLayout();
@@ -1251,7 +1433,6 @@ export function createDayCalendar({
     bound(window, 'pointercancel', pointerCancel);
     bound(element, 'lostpointercapture', lostPointerCapture);
     bound(element, 'click', rootClick);
-    if (navigationElement) bound(navigationElement, 'click', rootClick);
     bound(window, 'resize', viewportChanged);
     bound(window, 'blur', handleWindowBlur);
     bound(document, 'pointerdown', handleGlobalPointerDown, true);
@@ -1261,7 +1442,7 @@ export function createDayCalendar({
     if (typeof ResizeObserver === 'function') {
       resizeObserver = new ResizeObserver(() => scheduleLayout());
       resizeObserver.observe(element);
-      for (const selector of ['.day-cal-head', '.day-cal-weekdays', '.day-cal-handle']) {
+      for (const selector of ['.day-cal-weekdays', '.day-cal-handle']) {
         const node = element.querySelector(selector);
         if (node) resizeObserver.observe(node);
       }
@@ -1303,22 +1484,25 @@ export function createDayCalendar({
     if (dragFrame != null) cancelAnimationFrame(dragFrame);
     dragFrame = null;
     state.mounted = false;
+    syncCommittedLevel();
     pendingUpdate = false;
     pendingLayout = false;
   }
 
   function destroy() {
     unmount();
+    state.mounted = false;
+    syncCommittedLevel();
     cancelAnimation();
     if (trackNode) trackNode.replaceChildren();
     rows = [];
     cellNodes = new Map();
     slotsCache = new Map();
     if (element) element.replaceChildren();
-    if (navigationElement) navigationElement.replaceChildren();
     built = false;
-    titleNode = navigationNode = viewportNode = trackNode = handleNode = statusNode = null;
+    titleNode = viewportNode = trackNode = handleNode = statusNode = null;
     appliedVisual = null;
+    agendaGeometry = null;
   }
 
   function update() {
@@ -1330,7 +1514,7 @@ export function createDayCalendar({
     const previousMonth = state.gridMonth;
     ensureGrid();
     paintGrid();
-    updateTitleAndNavigation();
+    updateTitle();
     updateHandle();
     const visual = visualForLevel(state.level);
     if (visual.scrollable && previousMonth === state.gridMonth && lastPositionDate === getSelectedDate()) {
@@ -1338,6 +1522,7 @@ export function createDayCalendar({
     }
     applyVisual(visual);
     lastPositionDate = getSelectedDate();
+    syncCommittedLevel();
     applyRowInert();
     scheduleLayout();
   }

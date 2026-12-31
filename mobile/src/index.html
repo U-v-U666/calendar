@@ -15,15 +15,16 @@
   <div class="app">
     <header class="app-header">
       <div class="brand"><img src="icon.png" alt=""><span>Calender</span></div>
+      <div id="page-header-slot" class="page-header-slot" hidden><h1 id="page-header-title"></h1></div>
       <div id="mobile-day-header-info" class="mobile-day-header-info" hidden>
         <h1 id="mobile-day-header-month" class="mobile-day-header-month" aria-live="polite"></h1>
       </div>
       <div class="header-actions">
+        <div id="page-header-action" class="page-header-action"></div>
         <div class="app-more-menu-wrap">
           <button id="app-more-button" class="icon-button quiet" type="button" aria-label="更多选项" aria-haspopup="menu" aria-expanded="false" aria-controls="app-more-menu"></button>
           <div id="app-more-menu" class="app-more-menu" role="menu" aria-label="更多选项" hidden>
             <button id="go-today" class="text-button app-menu-item" type="button" role="menuitem" aria-label="回到今天">今天</button>
-            <div id="day-calendar-navigation" class="day-calendar-navigation" role="group" aria-label="浏览日期" hidden></div>
             <div class="calendar-view-menu-wrap">
               <button id="calendar-view-menu" class="text-button view-menu-button app-menu-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="calendar-view-menu-list" hidden><span>日历视图</span><span id="calendar-view-menu-label">日</span><span class="view-menu-chevron"></span></button>
               <div id="calendar-view-menu-list" class="view-menu-list" role="menu" aria-label="日历视图" hidden>
@@ -33,6 +34,8 @@
                 <button type="button" role="menuitemradio" aria-checked="false" data-calendar-view="year">年</button>
               </div>
             </div>
+            <button id="calendar-legend-toggle" class="text-button app-menu-item" type="button" role="menuitem" aria-expanded="false" aria-controls="calendar-legend-help">标记说明</button>
+            <div id="calendar-legend-help" class="menu-help" hidden><p>实心圆表示课程，空心圆表示个人安排，菱形表示重要安排，小方块表示全天安排。</p><p>点阵对应 06:00–22:00 的时段，颜色深浅表示占用比例；空间不足时合并时段显示。</p></div>
             <button id="open-settings" class="text-button app-menu-item" type="button" role="menuitem" data-page="settings">设置</button>
           </div>
         </div>
@@ -44,20 +47,8 @@
       <section id="calendar-page" class="page" aria-label="日历">
         <header class="section-heading calendar-heading">
           <div><h1 id="month-title"></h1><p id="calendar-subtitle" class="muted"></p></div>
-          <div class="month-controls">
-            <button id="previous-month" class="icon-button" type="button" aria-label="上一周期"></button>
-            <button id="next-month" class="icon-button" type="button" aria-label="下一周期"></button>
-          </div>
         </header>
-        <div class="calendar-toolbar">
-          <div id="calendar-view-switch" class="segmented" role="group" aria-label="日历视图">
-            <button type="button" data-calendar-view="day" aria-pressed="false">日</button>
-            <button type="button" data-calendar-view="week" aria-pressed="false">周</button>
-            <button type="button" data-calendar-view="month" aria-pressed="true">月</button>
-            <button type="button" data-calendar-view="year" aria-pressed="false">年</button>
-          </div>
-          <p id="calendar-period-note" class="muted period-note"></p>
-        </div>
+        <p id="calendar-period-note" class="sr-only" role="status"></p>
         <section id="mobile-day-view" class="mobile-day-view" aria-label="日视图" hidden>
           <div id="day-calendar" class="day-calendar" aria-label="日视图月历"></div>
         </section>
@@ -66,30 +57,15 @@
             <div id="month-view" class="calendar-card">
               <div class="weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
               <div id="month-grid" class="month-grid" role="group" aria-label="选择日期"></div>
-              <p class="calendar-legend" aria-hidden="true"><span><i class="legend-shape kind-course"></i>课程</span><span><i class="legend-shape kind-personal"></i>个人</span><span><i class="legend-shape kind-important"></i>重要</span><span><i class="legend-allday"></i>全天</span></p>
             </div>
             <section id="day-timeline-panel" class="calendar-panel" aria-label="日时间轴" hidden>
               <div id="day-timeline" class="day-timeline"></div>
             </section>
             <section id="week-panel" class="calendar-panel" aria-label="周视图" hidden>
-              <div class="panel-toolbar">
-                <div class="week-controls">
-                  <div id="week-mode-switch" class="segmented compact" role="group" aria-label="周视图模式">
-                    <button type="button" data-week-mode="overview" aria-pressed="true">概览</button>
-                    <button type="button" data-week-mode="timeline" aria-pressed="false">时间表</button>
-                  </div>
-                  <select id="week-density" class="density-select" aria-label="时间轴密度" title="时间轴密度">
-                    <option value="compact">紧凑</option>
-                    <option value="standard">标准</option>
-                    <option value="relaxed">宽松</option>
-                  </select>
-                </div>
-                <p id="week-range-note" class="muted period-note"></p>
-              </div>
-              <div id="week-overview" class="week-overview"></div>
-              <div id="week-timeline-wrap" class="week-timeline-wrap" hidden>
-                <p id="week-visible-range" class="muted week-visible-range"></p>
-                <div id="week-timeline-scroll" class="week-timeline-scroll" tabindex="0" aria-label="周时间表，可左右滚动">
+              <div id="week-timeline-wrap" class="week-timeline-wrap">
+                <p id="week-visible-range" class="sr-only">当前显示完整一周，可上下滚动查看其他时段</p>
+                <div id="week-timeline-head" class="week-timeline-header"></div>
+                <div id="week-timeline-scroll" class="week-timeline-scroll" tabindex="0" aria-label="周时间表，可上下滚动">
                   <div id="week-timeline" class="week-timeline"></div>
                 </div>
               </div>
@@ -105,6 +81,13 @@
               <div id="year-view" class="year-view"></div>
             </section>
           </div>
+          <section id="week-entry-details" class="week-entry-details" aria-label="安排详情" hidden>
+            <header><h2 id="week-entry-date"></h2><button id="week-entry-close" type="button" class="icon-button quiet" aria-label="关闭详情">×</button></header>
+            <div id="week-entry-list"></div>
+          </section>
+          <details id="week-agenda-details" class="week-agenda-details" hidden>
+            <summary>当天安排<span id="week-agenda-summary" class="muted"></span></summary>
+          </details>
           <aside id="day-panel" class="day-panel" aria-labelledby="day-title">
             <header class="day-heading">
               <div class="day-heading-text"><span id="mobile-day-agenda-title" class="mobile-day-agenda-title">日程</span><h2 id="day-title"></h2><p id="day-subtitle" class="muted"></p></div>
@@ -139,8 +122,8 @@
 
       <section id="tasks-page" class="page" aria-label="任务" hidden>
         <header class="section-heading">
-          <div><h1>任务清单</h1><p id="task-summary" class="muted"></p></div>
-          <button id="add-task" class="small-add" type="button">＋ 新建</button>
+          <div><h1>任务</h1><p id="task-summary" class="muted"></p></div>
+          <button id="add-task" class="small-add" type="button">＋ 任务</button>
         </header>
         <label class="search-field"><span class="sr-only">搜索任务</span><input id="task-search" type="search" placeholder="搜索任务…" maxlength="200" autocomplete="off"></label>
         <div id="task-filters" class="chip-row" role="group" aria-label="筛选任务">
@@ -151,7 +134,10 @@
           <button type="button" data-filter="completed" aria-pressed="false">已完成</button>
         </div>
         <div class="task-tools">
-          <div id="task-category-filters" class="chip-row task-category-row" role="group" aria-label="按分类筛选"></div>
+          <details id="task-category-menu" class="filter-menu">
+            <summary id="task-category-label">全部分类</summary>
+            <div id="task-category-filters" class="filter-options" role="group" aria-label="按分类筛选"></div>
+          </details>
           <label class="sort-select"><span class="sr-only">任务排序</span><select id="task-sort" aria-label="任务排序"></select></label>
         </div>
         <div id="task-list" class="record-list task-groups"></div>
@@ -167,7 +153,7 @@
       <section id="plan-page" class="page" aria-label="计划" hidden>
         <header class="section-heading">
           <div><h1 id="plan-title">计划</h1><p id="plan-subtitle" class="muted"></p></div>
-          <button id="add-plan-task" class="small-add" type="button">＋ 新建</button>
+          <button id="add-plan-task" class="small-add" type="button">＋ 任务</button>
         </header>
         <div class="plan-toolbar">
           <div id="plan-view-switch" class="segmented" role="group" aria-label="计划视图">
@@ -222,23 +208,25 @@
             <input type="color" id="theme-color" aria-label="自定义主题色" title="自定义主题色">
           </div>
         </section>
-        <section class="settings-card" aria-labelledby="demo-title">
-          <h2 id="demo-title">演示样例</h2>
-          <p>添加围绕今天的虚构课程、日程、任务计划和特殊日，查看日历占用、列表与周视图效果。所有样例都标有“演示”，载入后打开今天的日视图。</p>
-          <p class="muted">保留现有数据；同一天重复载入会跳过已有样例及其修改。</p>
-          <button id="load-demo-data" class="secondary-button" type="button">载入演示样例</button>
-        </section>
         <section class="settings-card" aria-labelledby="categories-title">
           <h2 id="categories-title">分类管理</h2>
-          <p>任务分类和日程种类分开维护；删除分类时可选择转移目标。</p>
-          <div class="settings-actions">
-            <button id="manage-task-categories" class="secondary-button" type="button">管理任务分类</button>
-            <button id="manage-event-categories" class="secondary-button" type="button">管理日程种类</button>
-          </div>
+          <button id="manage-task-categories" class="settings-row" type="button">任务分类</button>
+          <button id="manage-event-categories" class="settings-row" type="button">日程种类</button>
         </section>
-        <section class="settings-card"><h2>从电脑导入</h2><p>在 Windows 版设置中导出“日程与任务备份”，传到手机后在这里选择。</p><p>也可以直接选择电脑 data 文件夹中的 tasks.json、events.json，一次最多选择两份。</p><button id="choose-backup" class="primary-button" type="button">选择备份文件</button><input id="backup-files" class="sr-only" type="file" accept=".json,application/json" multiple aria-label="选择电脑备份"></section>
-        <section class="settings-card"><h2>备份手机数据</h2><p>导出当前全部数据用于换机或恢复：兼容备份包含日程、任务和分类；完整备份还包含特殊日。卸载应用会清除本机记录。</p><div class="settings-actions"><button id="export-backup" class="secondary-button" type="button">导出兼容备份（v1）</button><button id="export-backup-v2" class="secondary-button" type="button">导出完整备份（含特殊日）</button></div><p class="muted">兼容备份沿用现有日程与任务备份格式；Windows 版目前只提供导出入口，不支持在桌面导入该格式。完整备份另含特殊日，用于新版安卓之间迁移。</p></section>
-        <section class="settings-card"><h2>使用说明</h2><p>日历、日程、任务和特殊日可完全离线使用。电脑备份通过文件导入；课程可随日程一起导入。当前版本不包含自动同步、系统提醒和手机学校登录。</p><p class="muted">Calender · Android __ANDROID_VERSION__</p></section>
+        <section class="settings-card" aria-labelledby="data-settings-title">
+          <h2 id="data-settings-title">数据管理</h2>
+          <button id="choose-backup" class="settings-row" type="button"><span>导入备份</span><small>从电脑或其他设备恢复记录</small></button>
+          <input id="backup-files" class="sr-only" type="file" accept=".json,application/json" multiple aria-label="选择电脑备份">
+          <button id="export-backup" class="settings-row" type="button"><span>导出兼容备份</span><small>日程、任务和分类</small></button>
+          <button id="export-backup-v2" class="settings-row" type="button"><span>导出完整备份</span><small>包含特殊日，适合换机</small></button>
+          <details class="settings-disclosure"><summary>备份说明</summary><p>电脑可导出“日程与任务备份”，也可选择 tasks.json、events.json，一次最多两份文件。导入只添加新记录，保留手机上已有的同 ID 记录及其修改。</p><p>Windows 版目前只提供导出入口，不支持在桌面导入手机备份。完整备份另含特殊日，用于新版安卓之间迁移。卸载应用会清除本机记录，请先导出备份。</p></details>
+        </section>
+        <section class="settings-card" aria-labelledby="about-title">
+          <h2 id="about-title">关于</h2>
+          <details class="settings-disclosure"><summary>使用说明</summary><p>日历、日程、任务和特殊日可完全离线使用。电脑备份通过文件导入，课程可随日程一起导入。当前版本不包含自动同步、系统提醒和手机学校登录。</p></details>
+          <details class="settings-disclosure"><summary id="demo-title">演示样例</summary><p>载入围绕今天的虚构日程、任务和特殊日，保留现有记录；同一天重复载入会跳过已有样例及其修改。</p><button id="load-demo-data" class="secondary-button" type="button">载入演示样例</button></details>
+          <p class="version-label">Calender · Android __ANDROID_VERSION__</p>
+        </section>
       </section>
     </main>
     <nav class="bottom-nav" aria-label="主要页面">
@@ -322,6 +310,7 @@
       <header class="sheet-heading"><h2 id="category-dialog-title">管理分类</h2><button id="close-category-dialog" class="icon-button quiet" type="button" aria-label="关闭分类管理"></button></header>
       <div class="sheet-body">
         <div id="category-list" class="category-list"></div>
+        <details id="category-editor" class="manager-editor"><summary>新增分类</summary>
         <form id="category-form" class="category-form">
           <h3 id="category-form-title">添加分类</h3>
           <div class="field-row">
@@ -330,6 +319,7 @@
           </div>
           <div class="form-actions"><button id="cancel-category-edit" class="secondary-button" type="button" hidden>取消编辑</button><button id="save-category" class="primary-button" type="submit">保存分类</button></div>
         </form>
+        </details>
         <div id="category-delete-panel" class="category-delete-panel" hidden>
           <h3 id="category-delete-title">删除分类</h3>
           <p id="category-delete-note" class="muted"></p>
@@ -348,6 +338,7 @@
       <div class="sheet-body">
         <div id="countdown-list" class="record-list"></div>
         <p id="countdown-empty" class="empty-state" hidden>还没有特殊日</p>
+        <details id="countdown-editor" class="manager-editor"><summary>新增特殊日</summary>
         <form id="countdown-form" class="countdown-form">
           <h3 id="countdown-form-title">添加特殊日</h3>
           <label>名称<input id="countdown-title" required maxlength="200" autocomplete="off"></label>
@@ -369,6 +360,7 @@
           <p id="countdown-error" class="form-error" role="alert" hidden></p>
           <div class="form-actions"><button id="cancel-countdown-edit" class="secondary-button" type="button" hidden>取消编辑</button><button id="save-countdown" class="primary-button" type="submit">保存特殊日</button></div>
         </form>
+        </details>
       </div>
       <footer class="sheet-footer"><button id="countdown-done" class="primary-button" type="button">完成</button></footer>
     </div>

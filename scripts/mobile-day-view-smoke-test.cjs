@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { openAppMenu, tapAppMenuItem } = require('./mobile-ui-helpers.cjs');
+const { openAppMenu, tapAppMenuItem, selectCalendarView, swipeCalendarPeriod } = require('./mobile-ui-helpers.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -309,7 +309,7 @@ async function main() {
     await page.locator('.bottom-nav [data-page="calendar"]').tap();
 
     // 1. Enter the mobile day view from the existing month page.
-    await page.locator('#calendar-view-switch [data-calendar-view="day"]').tap();
+    await selectCalendarView(page, 'day');
     await page.waitForTimeout(320);
     let layout = await readLayout(page);
     assert.equal(layout.mobileVisible, true);
@@ -325,7 +325,7 @@ async function main() {
     assert.equal(await page.locator('#day-calendar [inert]').count(), layout.rowCount - 1, 'only the selected week row is interactive while collapsed');
     assert.equal(await page.locator('#month-grid .calendar-day').count(), 42, 'the shared month view keeps its 42-cell contract');
     assert.equal(await page.locator('#month-title').isVisible(), false);
-    assert.equal(await page.locator('#calendar-view-switch').isVisible(), false);
+    assert.equal(await page.locator('#calendar-view-switch').count(), 0);
     assert.equal(await page.locator('#mobile-day-header-info').isVisible(), true);
     assert.equal(layout.headerMonth, `${Number(today.slice(5, 7))}月`);
     assert.equal(await page.locator('#mobile-day-header-month').evaluate(node => getComputedStyle(node).fontSize), '24px');
@@ -497,9 +497,9 @@ async function main() {
     await dragPointer(page, cellSelector, 0, 300);
     await page.waitForTimeout(300);
     assert.equal((await readLayout(page)).level, 2, 'long downward drag reaches occupancy');
-    await dragPointer(page, cellSelector, 0, -300, { clickAfter: true, pointerId: 8 });
+    await dragPointer(page, cellSelector, 0, -1000, { clickAfter: true, pointerId: 8 });
     await page.waitForTimeout(300);
-    assert.equal((await readLayout(page)).level, 0, 'one long upward drag crosses compact and returns to week');
+    assert.equal((await readLayout(page)).level, 0, 'one long upward drag crosses the fullscreen interval and compact before returning to week');
     assert.equal((await readLayout(page)).selected[0], selectedBeforeDrag, 'drag release must not select a date');
     await dragPointer(page, cellSelector, 0, -300, { pointerId: 10 });
     await page.waitForTimeout(300);
@@ -530,7 +530,7 @@ async function main() {
     assert.equal(layout.selected[0], shift(7), 'collapsed swipe moves the selected date by seven days');
     assert.equal(layout.headerMonth, `${Number(shift(7).slice(5, 7))}月`);
     assert.equal(layout.agendaHidden, false);
-    // Swipe back to today, then use the calendar navigation buttons.
+    // Swipe back to today, then repeat the horizontal navigation gestures.
     await page.evaluate(() => {
       const cell = document.querySelector('#day-calendar .day-cal-week:not([inert]) .day-cell');
       const rect = cell.getBoundingClientRect();
@@ -542,16 +542,16 @@ async function main() {
     });
     await page.waitForTimeout(180);
     assert.equal((await readLayout(page)).selected[0], today);
-    await tapAppMenuItem(page, '.day-cal-next');
+    await swipeCalendarPeriod(page, 1);
     await page.waitForTimeout(140);
-    assert.equal((await readLayout(page)).selected[0], shift(7), 'week next button moves seven days');
-    await tapAppMenuItem(page, '.day-cal-prev');
+    assert.equal((await readLayout(page)).selected[0], shift(7), 'left swipe moves seven days');
+    await swipeCalendarPeriod(page, -1);
     await page.waitForTimeout(140);
     assert.equal((await readLayout(page)).selected[0], today);
 
     await setLevel(page, 1);
     const monthBefore = await readLayout(page);
-    await tapAppMenuItem(page, '.day-cal-next');
+    await swipeCalendarPeriod(page, 1);
     await page.waitForTimeout(160);
     layout = await readLayout(page);
     assert.notEqual(layout.title, monthBefore.title, 'month navigation changes the browse month');
@@ -640,7 +640,7 @@ async function main() {
       }).map(node => node.id || node.className);
     });
     assert.deepEqual(scrollHosts, ['day-content-scroll'], `only one vertical day scroll host: ${JSON.stringify(scrollHosts)}`);
-    await setLevel(page, 2);
+    await setLevel(page, 1);
     await page.evaluate(() => { document.querySelector('#day-content-scroll').scrollTop = 120; });
     await page.waitForTimeout(60);
     const agendaScroll = (await readLayout(page)).hostScrollTop;
@@ -652,8 +652,7 @@ async function main() {
     await page.waitForTimeout(180);
     assert.ok(Math.abs((await readLayout(page)).hostScrollTop - agendaScroll) <= 2, 'agenda scroll is restored by date only');
     const scrollBeforeLevel = (await readLayout(page)).hostScrollTop;
-    await page.locator('.day-cal-handle').tap();
-    await page.waitForTimeout(300);
+    await setLevel(page, 0);
     layout = await readLayout(page);
     const expectedScrollAfterLevel = Math.min(scrollBeforeLevel, Math.max(0, layout.hostScrollHeight - layout.hostHeight));
     assert.ok(Math.abs(layout.hostScrollTop - expectedScrollAfterLevel) <= 2, 'calendar resizing preserves scroll within the new native scroll range');
@@ -682,6 +681,7 @@ async function main() {
     // 9. Data changes immediately update occupancy and labels; task projection edits the source task.
     await tapAppMenuItem(page, '#go-today');
     await page.waitForTimeout(200);
+    await setLevel(page, 1);
     const openSlotCountBefore = await todayMarkers.locator('.day-cal-slot.has-event').count();
     await page.locator('#add-event').tap();
     await page.locator('#record-title').fill('日视图新增');
@@ -691,7 +691,7 @@ async function main() {
     await page.locator('#editor').waitFor({ state: 'hidden' });
     await page.waitForTimeout(240);
     layout = await readLayout(page);
-    assert.equal(layout.level, 2, 'adding an event keeps the expanded level');
+    assert.equal(layout.level, 1, 'adding an event keeps the compact-month agenda level');
     assert.equal(await todayMarkers.locator('.day-cal-slot.has-event').count(), openSlotCountBefore + 1, 'new event adds an occupancy marker');
     assert.ok((await page.locator('#agenda').innerText()).includes('日视图新增'));
     // Task projection opens the original task editor and remains a single projection after saving.
@@ -725,7 +725,9 @@ async function main() {
     layout = await readLayout(page);
     assert.equal(layout.level, 2, 'an empty day does not change the calendar expansion');
     assert.deepEqual(layout.selected, [emptyDate]);
-    assert.equal(await page.locator('#agenda-empty').isVisible(), true);
+    assert.equal(await page.locator('#agenda-empty').evaluate(node => node.hidden), false, 'the existing empty prompt stays mounted offscreen');
+    assert.equal(await page.locator('#day-panel').evaluate(node => node.inert), true, 'fullscreen agenda is removed from interaction');
+    assert.equal(await page.locator('#agenda-empty').isVisible(), false, 'fullscreen does not display the agenda empty state');
     assert.equal(await page.locator('#agenda-empty').innerText(), '当天暂无日程');
     assert.equal(await page.locator('.empty-illustration, .empty-cta, .empty-encouragement, [data-empty-design]').count(), 0);
     await tapAppMenuItem(page, '#go-today');
@@ -735,9 +737,12 @@ async function main() {
     // 11. Handle/dialog/keyboard and viewport adaptation: 8, 4 and degraded selections.
     await setLevel(page, 0);
     const densityAt = async () => {
+      const previousLevel = Number(await page.locator('#day-calendar').getAttribute('data-level'));
+      await setLevel(page, 2);
       await page.waitForTimeout(360);
       const value = await readLayout(page);
       await assertNoOverflow(page, `density ${value.slotCount}`);
+      await setLevel(page, previousLevel);
       return value;
     };
     await page.setViewportSize({ width: 393, height: 852 });
@@ -749,21 +754,21 @@ async function main() {
     assert.equal(density.slotCount, 8, '430×932 is not artificially fixed to four');
     await page.setViewportSize({ width: 393, height: 744 });
     density = await densityAt();
-    assert.equal(density.slotCount, 4, '393×744 falls back to four slots');
+    assert.equal(density.slotCount, 8, '393×744 fullscreen still fits eight slots without an agenda reserve');
     assert.equal(density.degraded, false);
     await page.setViewportSize({ width: 393, height: 700 });
     density = await densityAt();
-    assert.equal(density.slotCount, 4);
-    assert.equal(density.degraded, true, 'shorter screens retain readable dual-line dates and scroll the expanded month');
+    assert.equal(density.slotCount, 8);
+    assert.equal(density.degraded, false, 'fullscreen fills available height before degrading readable rows');
     await page.setViewportSize({ width: 320, height: 568 });
     density = await densityAt();
-    assert.equal(density.slotCount, 4);
-    assert.equal(density.degraded, true, '320×568 uses the short-screen degraded layout');
-    assert.equal(density.viewportHeight >= 52, true, 'degraded month keeps a readable dual-line viewport');
+    assert.equal(density.slotCount, density.rowCount === 4 ? 8 : 4);
+    assert.equal(density.degraded, density.rowCount === 6, '320×568 degrades only when six readable rows exceed the full budget');
+    assert.equal(density.viewportHeight >= 52, true, 'month keeps a readable dual-line viewport');
     await page.setViewportSize({ width: 360, height: 640 });
     density = await densityAt();
-    assert.equal(density.slotCount, 4);
-    assert.equal(density.degraded, true);
+    assert.equal(density.slotCount, density.rowCount === 6 ? 4 : 8);
+    assert.equal(density.degraded, false);
     await page.setViewportSize({ width: 740, height: 360 });
     density = await densityAt();
     assert.equal(density.slotCount, 4);
@@ -789,7 +794,7 @@ async function main() {
     // While a dialog is open (and the viewport is compressed), the calendar layout must not jump.
     await page.setViewportSize({ width: 393, height: 852 });
     await densityAt();
-    await setLevel(page, 2);
+    await setLevel(page, 1);
     const beforeDialog = await readLayout(page);
     await page.locator('#add-event').tap();
     await page.waitForTimeout(80);
@@ -803,7 +808,7 @@ async function main() {
     await page.locator('#editor').waitFor({ state: 'hidden' });
     await page.waitForTimeout(360);
     const afterDialog = await readLayout(page);
-    assert.equal(afterDialog.level, 2, 'closing the editor preserves the level');
+    assert.equal(afterDialog.level, 1, 'closing the editor preserves the agenda level');
     assert.notEqual(afterDialog.calHeight, 0);
     assert.equal(afterDialog.slotCount, 4, 'layout recalculates after the modal closes');
     assert.equal(afterDialog.degraded, true, 'compressed viewport degrades after the editor closes');
@@ -876,7 +881,7 @@ async function main() {
       target.dispatchEvent(new PointerEvent('pointerdown', { ...window.__freezePointer, clientX: x, clientY: y }));
       target.dispatchEvent(new PointerEvent('pointermove', { ...window.__freezePointer, clientX: x, clientY: y + 60 }));
     });
-    await page.setViewportSize({ width: 393, height: 700 });
+    await page.setViewportSize({ width: 393, height: 480 });
     await page.waitForTimeout(200);
     assert.equal(await page.evaluate(() => document.querySelector('#day-calendar').dataset.slotCount), frozenStart, 'density is frozen during drag');
     await page.evaluate(() => {
@@ -943,7 +948,7 @@ async function main() {
     assert.equal(await page.locator('#day-timeline-panel').evaluate(node => node.parentElement.classList.contains('calendar-main')), true, 'timeline restored to the main column');
     assert.equal(await page.locator('#mobile-day-view').isVisible(), false);
     assert.equal(await page.locator('#month-title').isVisible(), true);
-    assert.equal(await page.locator('#calendar-view-switch').isVisible(), true);
+    assert.equal(await page.locator('#calendar-view-switch').count(), 0);
     assert.equal(await page.locator('#day-title').isVisible(), true);
     assert.ok(await page.locator('#day-timeline .timeline-head').count() === 1, 'wide day view restores the original timeline heading');
     assert.equal(await page.locator('#day-timeline .timeline-scroll').evaluate(node => getComputedStyle(node).overflowY), 'auto');
@@ -989,17 +994,20 @@ async function main() {
         assert.equal(occupied.slotCount, 8);
         assert.equal(occupied.degraded, false);
       } else {
-        assert.equal(occupied.slotCount, 4);
+        assert.equal(occupied.slotCount, occupied.rowCount === 4 ? 8 : 4);
+        assert.equal(occupied.degraded, occupied.rowCount === 6);
       }
       await assertNoOverflow(page, `screenshot ${name}`);
     }
-    await cleanForScreenshots(393, 744);
+    const fourSlotRows = (await readLayout(page)).rowCount;
+    const fourSlotHeight = 201 + fourSlotRows * 76;
+    await cleanForScreenshots(393, fourSlotHeight);
     await setLevel(page, 2);
     const fourSlot = await readLayout(page);
     assert.equal(fourSlot.slotCount, 4);
     assert.equal(fourSlot.degraded, false);
     await assertMarkerGeometry(page, today, '4-slot markers');
-    await page.screenshot({ path: path.join(out, 'day-view-393x744-occupancy-4slot.png') });
+    await page.screenshot({ path: path.join(out, `day-view-393x${fourSlotHeight}-occupancy-4slot.png`) });
     await page.setViewportSize({ width: 393, height: 852 });
     await page.waitForTimeout(320);
     console.log('✓ 320/393 三档截图与 4 段非降级实例');
@@ -1049,6 +1057,7 @@ async function main() {
     if (nowMinute < 23 * 60 + 59) {
       await tapAppMenuItem(page, '#go-today');
       await page.waitForTimeout(180);
+      await setLevel(page, 1);
       await page.locator('#add-event').tap();
       await page.locator('#record-title').fill('进行中检查');
       await page.locator('#event-start').fill('00:00');
@@ -1081,7 +1090,7 @@ async function main() {
     await clockPage.goto(url);
     await clockPage.waitForTimeout(200);
     await seedPage(clockPage, data);
-    await clockPage.locator('#calendar-view-switch [data-calendar-view="day"]').tap();
+    await selectCalendarView(clockPage, 'day');
     await clockPage.waitForTimeout(280);
     await setLevel(clockPage, 2);
     const beforeMidnight = await readLayout(clockPage);
@@ -1094,7 +1103,7 @@ async function main() {
     await clockPage.waitForTimeout(320);
     const afterMidnight = await readLayout(clockPage);
     assert.equal(afterMidnight.level, 2, 'midnight keeps the expanded level');
-    assert.equal(afterMidnight.agendaHidden, false, 'midnight keeps the agenda visible');
+    assert.equal(afterMidnight.agendaHidden, false, 'midnight keeps the offscreen fullscreen agenda mounted');
     assert.equal(afterMidnight.todayIconText, String(Number(shift(1).slice(8))), 'midnight updates the header to the real new today');
     assert.deepEqual(afterMidnight.selected, [today], 'midnight does not jump away from the selected date');
     assert.equal(afterMidnight.today[0], shift(1), 'today identity moves to the next civil date');

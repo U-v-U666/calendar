@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { tapAppMenuItem } = require('./mobile-ui-helpers.cjs');
+const { tapAppMenuItem, selectCalendarView, swipeCalendarPeriod } = require('./mobile-ui-helpers.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -196,10 +196,10 @@ async function main() {
     assert.ok(await page.locator(`.calendar-day[data-date="${today}"] .day-slot.has-event`).count() >= 2);
     assert.ok((await page.locator(`.calendar-day[data-date="${today}"]`).getAttribute('aria-label')).includes('工作日'));
     const selectedBefore = await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date');
-    await page.locator('#next-month').tap();
+    await swipeCalendarPeriod(page, 1);
     assert.equal(await page.locator('.calendar-day:not(.outside)[aria-pressed="true"]').count(), 0, 'browsing month does not select a new current-month date');
     assert.ok((await page.locator('.calendar-day[aria-pressed="true"]').evaluateAll(nodes => nodes.map(node => node.dataset.date))).every(date => date === selectedBefore), 'an adjacent-month filler can retain the original selection');
-    await page.locator('#previous-month').tap();
+    await swipeCalendarPeriod(page, -1);
     assert.equal(await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date'), selectedBefore);
     const monthBeforeCancel = await page.locator('#month-title').innerText();
     const touch = { pointerId: 101, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1 };
@@ -216,14 +216,14 @@ async function main() {
     console.log('✓ 月历摘要、全天标记、时间槽与任务时间投影');
 
     // Day, week and year views.
-    await page.locator('#calendar-view-switch [data-calendar-view="day"]').tap();
+    await selectCalendarView(page, 'day');
     assert.ok(await page.locator('#agenda .event-card').count() >= 3, 'narrow day view shows the agenda including timed task projection');
     assert.ok((await page.locator('#agenda').innerText()).includes('全天校庆'));
     assert.equal(await page.locator('#day-timeline-panel').isVisible(), false);
     assert.equal(await page.locator('#day-content-modes, [data-day-content-mode]').count(), 0);
     await page.locator('.day-cal-handle').tap();
     await page.waitForTimeout(280);
-    await tapAppMenuItem(page, '.day-cal-next');
+    await swipeCalendarPeriod(page, 1);
     const browsedMonth = await page.locator('#day-calendar-title').textContent();
     const selectedDaySummary = await page.locator('#day-title').textContent();
     await tapAppMenuItem(page, '[data-page="settings"]');
@@ -235,30 +235,95 @@ async function main() {
     await tapAppMenuItem(page, '#go-today');
     await tapAppMenuItem(page, '#calendar-view-menu');
     await page.locator('#calendar-view-menu-list [data-calendar-view="week"]').tap();
-    assert.equal(await page.locator('#week-overview .week-overview-card').count(), 7);
-    await page.locator('[data-week-mode="timeline"]').tap();
-    assert.ok(await page.locator('#week-timeline .week-event').count() >= 2);
-    assert.equal(await page.locator('#week-timeline .week-axis').evaluate(el => getComputedStyle(el).position), 'sticky');
+    assert.equal(await page.locator('.week-day-head').count(), 7);
+    assert.ok(await page.locator('#week-timeline .week-event').count() >= 1);
+    assert.ok(await page.locator('#week-timeline-scroll').evaluate(el => el.scrollWidth === el.clientWidth));
     assert.ok((await page.locator('#week-visible-range').innerText()).includes('当前显示'));
-    await page.locator('#week-timeline-scroll').evaluate(node => { node.scrollTop = 300; node.scrollLeft = 80; });
+    await page.locator('#week-timeline-scroll').evaluate(node => { node.scrollTop = 90; });
     await page.waitForTimeout(60);
     const beforeFocus = await page.locator('#week-timeline-scroll').evaluate(node => ({ top: node.scrollTop, left: node.scrollLeft }));
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForTimeout(120);
     const afterFocus = await page.locator('#week-timeline-scroll').evaluate(node => ({ top: node.scrollTop, left: node.scrollLeft }));
     assert.deepEqual(afterFocus, beforeFocus, 'focus refresh must preserve the week timeline scroll position');
-    await page.locator('#week-density').selectOption('compact');
-    assert.equal(await page.locator('.week-timeline-grid').evaluate(el => getComputedStyle(el).getPropertyValue('--week-hour-height').trim()), '36px');
-    const compactPosition = await page.locator('#week-timeline-scroll').evaluate(node => ({ top: node.scrollTop, left: node.scrollLeft }));
-    assert.ok(Math.abs(compactPosition.top - beforeFocus.top * 36 / 48) <= 2, `density change should preserve the visible time: ${JSON.stringify(compactPosition)}`);
-    assert.equal(compactPosition.left, beforeFocus.left);
-    await page.locator('#week-density').selectOption('standard');
-    const restoredPosition = await page.locator('#week-timeline-scroll').evaluate(node => ({ top: node.scrollTop, left: node.scrollLeft }));
-    assert.ok(Math.abs(restoredPosition.top - beforeFocus.top) <= 2, `restoring density should restore the time: ${JSON.stringify(restoredPosition)}`);
-    await page.locator('#calendar-view-switch [data-calendar-view="year"]').tap();
+    const readWeekZoom = () => page.evaluate(() => {
+      const scroll = document.getElementById('week-timeline-scroll');
+      return {
+        top: scroll.scrollTop,
+        height: parseFloat(getComputedStyle(document.querySelector('#week-timeline .week-timeline-grid')).getPropertyValue('--week-hour-height')),
+        viewY: scroll.getBoundingClientRect().height / 2,
+      };
+    });
+    const before = await readWeekZoom();
+    await page.evaluate(() => {
+      const scroll = document.getElementById('week-timeline-scroll');
+      const rect = scroll.getBoundingClientRect();
+      scroll.dispatchEvent(new WheelEvent('wheel', {
+        ctrlKey: true, deltaY: -60, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+        bubbles: true, cancelable: true,
+      }));
+    });
+    await page.waitForTimeout(120);
+    const after = await readWeekZoom();
+    assert.ok(after.height > before.height, `ctrl+wheel should zoom the week timeline in: ${JSON.stringify({ before, after })}`);
+    const expectedTop = (before.top + before.viewY) * after.height / before.height - before.viewY;
+    assert.ok(Math.abs(after.top - expectedTop) <= 2, `zoom should preserve the time under the gesture: ${JSON.stringify({ before, after })}`);
+    await page.evaluate(() => {
+      const scroll = document.getElementById('week-timeline-scroll');
+      const rect = scroll.getBoundingClientRect();
+      scroll.dispatchEvent(new WheelEvent('wheel', {
+        ctrlKey: true, deltaY: 2400, clientX: rect.left + 8, clientY: rect.top + 8,
+        bubbles: true, cancelable: true,
+      }));
+    });
+    await page.waitForTimeout(120);
+    const fit = await page.evaluate(() => {
+      const scroll = document.getElementById('week-timeline-scroll');
+      const grid = document.querySelector('#week-timeline .week-timeline-grid');
+      return { content: grid.getBoundingClientRect().height, visible: scroll.clientHeight };
+    });
+    assert.ok(fit.content >= fit.visible - 1, `minimum zoom must fill the visible timeline without blank space: ${JSON.stringify(fit)}`);
+    const stretch = await page.evaluate(() => {
+      const scroll = document.getElementById('week-timeline-scroll');
+      scroll.scrollTop = 0;
+      const grid = document.querySelector('#week-timeline .week-timeline-grid');
+      const touch = (type, y) => {
+        const t = new Touch({ identifier: 7, target: scroll, clientX: 120, clientY: y });
+        scroll.dispatchEvent(new TouchEvent(type, {
+          touches: type === 'touchend' ? [] : [t],
+          changedTouches: [t],
+          bubbles: true,
+          cancelable: true,
+        }));
+      };
+      touch('touchstart', 500);
+      touch('touchmove', 560);
+      touch('touchmove', 610);
+      const during = getComputedStyle(grid).transform;
+      touch('touchend', 610);
+      return { during };
+    });
+    const scaleY = stretch.during.startsWith('matrix(1, 0, 0,') ? parseFloat(stretch.during.slice('matrix(1, 0, 0,'.length)) : 1;
+    assert.ok(scaleY > 1.01, `pulling down at the top bound should stretch the grid instead of exposing blank space: ${JSON.stringify(stretch)}`);
+    await page.waitForTimeout(700);
+    const settled = await page.evaluate(() => getComputedStyle(document.querySelector('#week-timeline .week-timeline-grid')).transform);
+    assert.ok(settled === 'none' || settled === 'matrix(1, 0, 0, 1, 0, 0)', `the grid should spring back after release: ${settled}`);
+    const wheelStretch = await page.evaluate(() => {
+      const scroll = document.getElementById('week-timeline-scroll');
+      scroll.scrollTop = 0;
+      scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -240, bubbles: true, cancelable: true }));
+      return getComputedStyle(document.querySelector('#week-timeline .week-timeline-grid')).transform;
+    });
+    const wheelScaleY = wheelStretch.startsWith('matrix(1, 0, 0,') ? parseFloat(wheelStretch.slice('matrix(1, 0, 0,'.length)) : 1;
+    assert.ok(wheelScaleY > 1.01, `wheel overscroll at the top bound should stretch the grid: ${wheelStretch}`);
+    await page.waitForTimeout(700);
+    const wheelSettled = await page.evaluate(() => getComputedStyle(document.querySelector('#week-timeline .week-timeline-grid')).transform);
+    assert.ok(wheelSettled === 'none' || wheelSettled === 'matrix(1, 0, 0, 1, 0, 0)', `the grid should spring back after wheel overscroll: ${wheelSettled}`);
+    await page.waitForTimeout(320);
+    await selectCalendarView(page, 'year');
     assert.equal(await page.locator('.year-month-card').count(), 12);
     assert.ok(await page.locator('.year-day.has-coverage').count() >= 1);
-    await page.locator('#calendar-view-switch [data-calendar-view="month"]').tap();
+    await selectCalendarView(page, 'month');
     console.log('✓ 手机日日程、周概览/时间表、年视图与热力着色');
 
     // Task filters, groups, search, sort, recent completions.
@@ -278,8 +343,10 @@ async function main() {
     assert.equal(await page.locator('#recent-completed').isVisible(), false);
     assert.equal(await page.locator('#task-list .task-card').first().innerText().then(text => text.includes(recent)), true);
     await page.locator('[data-filter="all"]').tap();
+    await page.locator('#task-category-menu summary').tap();
     await page.locator('#task-category-filters').getByRole('button', { name: /^学习，/ }).tap();
     assert.ok(await page.locator('#task-list .task-card').filter({ hasText: '逾期作业' }).count() === 1);
+    await page.locator('#task-category-menu summary').tap();
     await page.locator('#task-category-filters').getByRole('button', { name: /^全部分类/ }).tap();
     await page.locator('#task-search').fill('周报');
     assert.equal(await page.locator('#task-list .task-card').count(), 1);
@@ -313,8 +380,10 @@ async function main() {
     await page.locator('#confirm-discard').tap();
     await page.locator('#editor').waitFor({ state: 'hidden' });
     const beforeEvents = (await readSnapshot(page)).events.events.length;
+    await page.locator('#day-more-button').tap();
     await page.locator('#copy-day').tap();
     await page.locator(`.calendar-day[data-date="${tomorrow}"]`).tap();
+    await page.locator('#day-more-button').tap();
     await page.locator('#paste-day').tap();
     await page.waitForFunction(() => document.querySelectorAll('#agenda .event-card').length === 5);
     assert.equal((await readSnapshot(page)).events.events.length, beforeEvents + 4);
@@ -355,6 +424,7 @@ async function main() {
     // Category management with delete transfer.
     await page.locator('#add-event').tap();
     await page.locator('#manage-category').tap();
+    await page.locator('#category-editor > summary').tap();
     await page.locator('#category-name').fill('临时分类');
     await page.locator('#category-color').evaluate(input => { input.value = '#123456'; });
     await page.locator('#save-category').tap();
@@ -404,15 +474,17 @@ async function main() {
     const summaryToday = page.locator('#day-countdowns .countdown-item').filter({ hasText: '项目截止' });
     assert.equal(await summaryToday.evaluate(node => node.style.getPropertyValue('--item-color')), '#c75b55');
     // The narrow day view keeps the same unique manager node under “更多”.
-    await page.locator('#calendar-view-switch [data-calendar-view="day"]').tap();
+    await selectCalendarView(page, 'day');
     await page.locator('#day-more-button').tap();
     assert.equal(await page.locator('#manage-countdowns').evaluate(node => node.parentElement.id), 'day-more-menu');
     await page.locator('#manage-countdowns').tap();
     const lunarCard = page.locator('#countdown-list .countdown-item').filter({ hasText: '农历中秋纪念' });
     const lunarListing = await lunarCard.innerText();
     assert.ok(lunarListing.includes('农历 2026年八月十五'), lunarListing);
-    assert.ok(lunarListing.includes('公历起始 2026年9月25日'), lunarListing);
-    assert.ok(lunarListing.includes('下次 2027年'), lunarListing);
+    await lunarCard.getByRole('button', { name: /编辑特殊日/ }).tap();
+    assert.equal(await page.locator('#countdown-date').inputValue(), '2026-09-25');
+    assert.equal(await page.locator('#countdown-repeat').inputValue(), 'yearly');
+    await page.locator('#cancel-countdown-edit').tap();
     assert.equal(await lunarCard.evaluate(node => node.style.getPropertyValue('--item-color')), '#7a5cff');
     // Editing an item with color:null without touching the color control must preserve null.
     const nullColorCard = page.locator('#countdown-list .countdown-item').filter({ hasText: '开始记录' });
@@ -422,6 +494,7 @@ async function main() {
     await page.locator('#countdown-list').getByText('开始记录（改）', { exact: true }).waitFor();
     snapshot = await readSnapshot(page);
     assert.equal(snapshot.countdowns.items.find(item => item.title === '开始记录（改）').color, null);
+    await page.locator('#countdown-editor > summary').tap();
     await page.locator('#countdown-title').fill('纪念日');
     await page.locator('#countdown-date').fill(today);
     await page.locator('#countdown-kind').selectOption('countdown');
@@ -431,9 +504,9 @@ async function main() {
     snapshot = await readSnapshot(page);
     assert.equal(snapshot.countdowns.items.length, 4);
     // Delete from the manager should expose a real 10-second undo and restore the record.
-    page.once('dialog', dialog => dialog.accept());
     const deleteCard = page.locator('#countdown-list .countdown-item').filter({ hasText: '纪念日' });
     await deleteCard.getByRole('button', { name: /删除特殊日：纪念日/ }).tap();
+    await page.locator('#confirm-delete').tap();
     await page.locator('#countdown-dialog').waitFor({ state: 'hidden' });
     await page.locator('#toast-message').getByText('特殊日已删除', { exact: true }).waitFor();
     assert.equal(await page.locator('#undo').isVisible(), true);
@@ -525,10 +598,9 @@ async function main() {
     await page.locator('#theme-palette').getByRole('button', { name: '浅绿', exact: true }).tap();
     await page.locator('[data-page="calendar"]').tap();
     await tapAppMenuItem(page, '#go-today');
-    await page.locator('#calendar-view-switch [data-calendar-view="month"]').tap();
+    await selectCalendarView(page, 'month');
     await page.screenshot({ path: path.join(out, 'android-parity-calendar.png'), fullPage: true });
-    await page.locator('#calendar-view-switch [data-calendar-view="week"]').tap();
-    await page.locator('[data-week-mode="timeline"]').tap();
+    await selectCalendarView(page, 'week');
     await page.waitForTimeout(180);
     await page.screenshot({ path: path.join(out, 'android-parity-week.png'), fullPage: true });
     await page.locator('[data-page="tasks"]').tap();
@@ -537,6 +609,8 @@ async function main() {
     await page.screenshot({ path: path.join(out, 'android-parity-plan.png'), fullPage: true });
     await tapAppMenuItem(page, '[data-page="settings"]');
     await page.screenshot({ path: path.join(out, 'android-parity-settings.png'), fullPage: true });
+    const backupHelp = page.locator('.settings-disclosure > summary').filter({ hasText: '备份说明' });
+    if (!await backupHelp.evaluate(node => node.closest('details').open)) await backupHelp.tap();
     const settingsText = await page.locator('#settings-page').innerText();
     assert.ok(settingsText.includes('Android 0.2.0'), 'settings must show the build version');
     assert.equal(settingsText.includes('__ANDROID_VERSION__'), false);

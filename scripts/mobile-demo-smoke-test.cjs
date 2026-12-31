@@ -50,6 +50,7 @@ async function readSnapshot(page) {
     const own = ownData.events.events[0];
 
     await tapAppMenuItem(page, '[data-page="settings"]');
+    if (!await page.locator('#demo-title').evaluate(node => node.closest('details').open)) await page.locator('#demo-title').tap();
     await page.locator('#load-demo-data').tap();
     await page.locator('#mobile-day-header-month').waitFor({ state: 'visible' });
     await page.waitForTimeout(180);
@@ -77,6 +78,7 @@ async function readSnapshot(page) {
     await page.locator('#editor').waitFor({ state: 'hidden' });
     const beforeRepeat = await readSnapshot(page);
     await tapAppMenuItem(page, '[data-page="settings"]');
+    if (!await page.locator('#demo-title').evaluate(node => node.closest('details').open)) await page.locator('#demo-title').tap();
     await page.locator('#load-demo-data').tap();
     await page.locator('#mobile-day-header-month').waitFor({ state: 'visible' });
     await page.waitForTimeout(120);

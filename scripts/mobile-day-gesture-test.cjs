@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { openAppMenu, tapAppMenuItem } = require('./mobile-ui-helpers.cjs');
+const { openAppMenu, tapAppMenuItem, selectCalendarView } = require('./mobile-ui-helpers.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -81,7 +81,7 @@ async function gotoDate(page, date) {
     input.value = value;
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }, date);
-  await page.locator('#calendar-view-switch [data-calendar-view="day"]').tap();
+  await selectCalendarView(page, 'day');
   await page.waitForTimeout(280);
 }
 async function syntheticSequence(page, selector, points, { pointerId = 41, pause = 35, release = true } = {}) {
@@ -136,7 +136,7 @@ async function main() {
     await page.goto(url);
     await page.waitForTimeout(220);
     await seedPage(page, data);
-    await page.locator('#calendar-view-switch [data-calendar-view="day"]').tap();
+    await selectCalendarView(page, 'day');
     await page.waitForTimeout(280);
     await openAppMenu(page);
     await page.locator('#go-today').screenshot({ path: path.join(out, 'day-view-today-icon.png') });
@@ -508,7 +508,7 @@ async function main() {
     console.log('✓ 第二触点、pointercancel、失焦统一清理且后续手势可用');
 
     // Same-data clock refresh preserves actual card nodes, row focus and native scroll.
-    await setLevel(page, 2);
+    await setLevel(page, 1);
     await page.evaluate(() => {
       const host = document.querySelector('#day-content-scroll');
       const body = document.querySelector('#agenda .record-body');
@@ -666,6 +666,7 @@ async function main() {
       if (settle) await page.waitForTimeout(settle);
     }
     await setLevel(page, 0);
+    const nativeTravel = Math.ceil(continuous.end + 24);
     await page.evaluate(() => {
       let previous = 0;
       window.__nativeProbe.frameActive = true;
@@ -683,14 +684,14 @@ async function main() {
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 1, `native slow drag expands one level: ${JSON.stringify({ errors, events: await page.evaluate(() => window.__nativeProbe.events) })}`);
     await nativeDrag('.day-cal-handle', 0, 30, { steps: 2, delay: 0 });
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 2, 'native short fling advances one level');
-    await nativeDrag('.day-cal-handle', 0, -160, { steps: 8, delay: 12 });
-    assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 0, 'native reverse drag continues past compact toward week');
+    await nativeDrag('.day-cal-handle', 0, -nativeTravel, { steps: 12, delay: 12 });
+    assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 0, 'native reverse drag continues through fullscreen and compact toward week');
 
-    await nativeDrag('.day-cal-handle', 0, 300, { steps: 18, delay: 18 });
+    await nativeDrag('.day-cal-handle', 0, nativeTravel, { steps: 18, delay: 18 });
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 2, 'trusted input expands all three stages in one drag');
-    await nativeDrag('.day-cal-handle', 0, -300, { steps: 18, delay: 18 });
+    await nativeDrag('.day-cal-handle', 0, -nativeTravel, { steps: 18, delay: 18 });
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 0, 'trusted input collapses all three stages in one drag');
-    await nativeDrag('#day-content-scroll', 0, 300, { steps: 18, delay: 18, startScroll: 0 });
+    await nativeDrag('#day-content-scroll', 0, nativeTravel, { steps: 18, delay: 18, startScroll: 0 });
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 2, 'agenda top pull shares the continuous three-stage controller');
 
     await setLevel(page, 1);
@@ -700,12 +701,12 @@ async function main() {
     assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 1, 'top horizontal gesture is not pulled into expansion');
     assert.equal(await page.locator('#day-calendar .day-cell.is-selected').getAttribute('data-date'), selectedBeforeHorizontal);
 
-    await setLevel(page, 2);
+    await setLevel(page, 1);
     const beforeNativeScroll = await page.locator('#day-content-scroll').evaluate(node => { node.scrollTop = 120; return node.scrollTop; });
     await nativeDrag('#day-content-scroll', 0, -90, { steps: 8, delay: 18 });
     const afterNativeScroll = await page.locator('#day-content-scroll').evaluate(node => node.scrollTop);
     assert.ok(afterNativeScroll > beforeNativeScroll, `native mid-list scrolling remains native: ${beforeNativeScroll} -> ${afterNativeScroll}`);
-    assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 2);
+    assert.equal(Number(await page.locator('#day-calendar').getAttribute('data-level')), 1);
     assert.equal(await blockingMoveListeners(), 0, 'mid-list native scrolling installs no blocking listener');
 
     await setLevel(page, 0);

@@ -1,6 +1,6 @@
 // Content keeps a fixed layout until commit(). A permanent, isolated shell
 // paints the same border, corners and shadow at every stage of the gesture.
-export function createDayCalendarMotion({ element, clip, viewport, track, handle, contentScrollElement, getRows, overshoot = 40 }) {
+export function createDayCalendarMotion({ element, clip, viewport, track, handle, contentScrollElement, getRows, getContentLayout = () => null, overshoot = 40 }) {
   let scene = null;
   const surface = document.createElement('div');
   surface.className = 'day-cal-motion-surface';
@@ -38,11 +38,11 @@ export function createDayCalendarMotion({ element, clip, viewport, track, handle
     const maxHeight = Math.max(from.viewportHeight, ...visuals.map(value => value.viewportHeight)) + overshoot;
     const contentHeight = Math.max(from.rowHeight, ...visuals.map(value => value.rowHeight));
     const extraHeight = Math.max(0, from.viewportHeight - minHeight);
-    const selected = rows.flatMap(row => row.cells).find(cell => cell.classList.contains('is-selected'))?._selection;
     scene = {
       fromHeight: from.viewportHeight,
+      fromAgendaGap: from.agendaGap || 0,
       chromeHeight: rootBox.height - from.viewportHeight,
-      maxHeight, contentHeight, selected, panel, host,
+      maxHeight, contentHeight, panel, host,
       scrollTop: contentScrollElement?.scrollTop || 0,
       restore: [
         saveStyles(element, ['height']),
@@ -51,7 +51,7 @@ export function createDayCalendarMotion({ element, clip, viewport, track, handle
         saveStyles(viewport, ['height', 'transform', 'will-change']),
         saveStyles(track, ['transform', 'will-change']),
         saveStyles(handle, ['position', 'top', 'left', 'width', 'transform', 'will-change']),
-        saveStyles(panel, ['position', 'top', 'left', 'width', 'flex', 'height', 'transform', 'will-change']),
+        saveStyles(panel, ['position', 'top', 'left', 'width', 'flex', 'height', 'visibility', 'pointer-events', 'transform', 'will-change']),
         saveStyles(contentScrollElement, ['padding-bottom']),
       ],
     };
@@ -103,7 +103,6 @@ export function createDayCalendarMotion({ element, clip, viewport, track, handle
       row.node.style.willChange = 'transform';
       row.markers.style.willChange = 'opacity';
     }
-    if (selected) selected.style.willChange = 'transform';
     viewport.scrollTop = 0;
     if (contentScrollElement) contentScrollElement.scrollTop = scene.scrollTop;
   }
@@ -111,13 +110,31 @@ export function createDayCalendarMotion({ element, clip, viewport, track, handle
   function render(visual) {
     const rows = getRows();
     const offset = visual.translateY - (visual.scrollTop || 0);
+    const layout = getContentLayout();
+    let contentTop, slotsTop;
+    if (layout) {
+      // The date and its fixed time-slot matrix form one centered group. Only
+      // transforms change during a gesture; the row's prepared layout stays fixed.
+      const visibleMarkers = Math.max(0, Math.min(1, visual.markerOpacity || 0));
+      const groupHeight = layout.dateContentHeight
+        + visibleMarkers * (layout.dateMarkerGap + layout.markerGridHeight);
+      const innerHeight = visual.rowHeight - layout.cellPaddingY - layout.markerBottom;
+      const top = layout.cellPaddingY + Math.max(0, (innerHeight - groupHeight) / 2);
+      contentTop = `${top}px`;
+      slotsTop = `${top + layout.dateContentHeight + layout.dateMarkerGap}px`;
+    }
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index];
       row.node.style.transform = `translate3d(0, ${index * visual.rowHeight + offset}px, 0)`;
+      if (layout) {
+        row.node.style.setProperty('--day-content-top', contentTop);
+        row.node.style.setProperty('--day-slots-top', slotsTop);
+      }
       row.markers.style.opacity = String(visual.markerOpacity);
     }
     if (!scene) return;
     const delta = visual.viewportHeight - scene.fromHeight;
+    const agendaDelta = delta + (visual.agendaGap || 0) - scene.fromAgendaGap;
     const totalHeight = scene.chromeHeight + visual.viewportHeight;
     // Intersect two fixed overflow boxes. Opposite translations leave the
     // dates unscaled and stationary, while their visible bottom edge moves.
@@ -126,9 +143,8 @@ export function createDayCalendarMotion({ element, clip, viewport, track, handle
     viewport.style.transform = `translate3d(0, ${-crop}px, 0)`;
     track.style.transform = `translate3d(0, ${crop}px, 0)`;
     handle.style.transform = `translate3d(0, ${delta}px, 0)`;
-    if (scene.panel) scene.panel.style.transform = `translate3d(0, ${delta}px, 0)`;
+    if (scene.panel) scene.panel.style.transform = `translate3d(0, ${agendaDelta}px, 0)`;
     surface.style.height = `${totalHeight}px`;
-    if (scene.selected) scene.selected.style.transform = `scaleY(${visual.rowHeight / scene.contentHeight})`;
   }
 
   function commit(visual) {
@@ -139,10 +155,6 @@ export function createDayCalendarMotion({ element, clip, viewport, track, handle
       previous.restore.forEach(restore => restore());
       element.classList.remove('is-moving');
       previous.host?.classList.remove('is-day-moving');
-      if (previous.selected) {
-        previous.selected.style.transform = '';
-        previous.selected.style.willChange = '';
-      }
     }
     element.style.setProperty('--day-row-h', `${visual.rowHeight}px`);
     // Stable-only compatibility value. Animated opacity lives on row layers.

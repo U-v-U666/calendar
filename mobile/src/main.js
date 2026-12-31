@@ -26,7 +26,10 @@ const pad2 = value => String(value).padStart(2, '0');
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const WEEKDAYS_LONG = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 const WEEKDAYS_SHORT = ['一', '二', '三', '四', '五', '六', '日'];
-const WEEK_HOUR_HEIGHTS = { compact: 36, standard: 48, relaxed: 64 };
+const WEEK_BASE_HOUR_HEIGHTS = { mobile: 32, wide: 48 };
+const WEEK_ZOOM_MIN = 0.55;
+const WEEK_ZOOM_MAX = 2.2;
+const WEEK_ZOOM_DENSE_BELOW = 24;
 const EVENT_CLIPBOARD_KEY = 'calender-event-clipboard';
 const DAY_CLIPBOARD_KEY = 'calender-day-clipboard';
 
@@ -39,6 +42,18 @@ function readStored(key, allowed, fallback) {
 function writeStored(key, value) {
   try { localStorage.setItem(key, value); } catch {}
 }
+function readStoredNumber(key, min, max, fallback) {
+  try {
+    const value = Number(localStorage.getItem(key));
+    return Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+  } catch { return fallback; }
+}
+function initialWeekZoom() {
+  const stored = readStoredNumber('calender-week-zoom', WEEK_ZOOM_MIN, WEEK_ZOOM_MAX, null);
+  if (stored !== null) return stored;
+  const legacy = readStored('calender-week-density', ['compact', 'standard', 'relaxed'], 'standard');
+  return legacy === 'compact' ? 0.8 : legacy === 'relaxed' ? 1.4 : 1;
+}
 function localDate(value = new Date()) { return dates.dateKey(value); }
 
 let now = clock();
@@ -46,8 +61,7 @@ let todayStr = localDate(now);
 const state = {
   page: 'calendar',
   calendarView: readStored('calender-calendar-view', ['day', 'week', 'month', 'year'], 'month'),
-  weekMode: readStored('calender-week-mode', ['overview', 'timeline'], 'overview'),
-  weekDensity: readStored('calender-week-density', ['compact', 'standard', 'relaxed'], 'standard'),
+  weekZoom: initialWeekZoom(),
   planView: readStored('calender-plan-view', ['day', 'week', 'month'], 'day'),
   selectedDate: todayStr,
   monthDate: todayStr,
@@ -71,8 +85,7 @@ let toastTimer;
 let editing;
 let labelTimer;
 const labelIndex = new Map();
-const expandedNoteKeys = new Set();
-let noteFoldSequence = 0;
+let pendingCountdownDelete = null;
 let timelineScroll = new Map();
 let eventClipboard = readEventClipboard();
 let dayClipboard = readDayClipboard();
@@ -82,17 +95,20 @@ let countdownEditing;
 let countdownColorTouched = false;
 let countdownExpanded = false;
 let clockTimer;
-let weekRangeFrame;
 let weekScrollContext;
+let weekZoomSettleTimer = 0;
+let weekTextHeight = 0;
 let weekTimelineVisible = false;
 const weekScrollMemory = new Map();
-let suppressMonthClick = false;
 let dayCalendar;
 let mobileDayLayoutActive = false;
 let mobileDayPanelAnchor = null;
 let mobileDayCountdownAnchor = null;
+let weekTasksAnchor = null;
 let mobileDaySavedWindowScroll = 0;
 let settingsReturnPage = 'calendar';
+let pageHeaderKey = '';
+let pageHeaderMoves = [];
 let dayScrollRestoreFrame = null;
 let lastDayContentKey = null;
 let renderedAgendaVersion = -1;
@@ -108,7 +124,7 @@ if (__CALENDER_PREVIEW__) {
       sessionStorage.setItem(PREVIEW_VIEW_KEY, JSON.stringify({
         page: state.page, selectedDate: state.selectedDate, monthDate: state.monthDate,
         settingsReturnPage,
-        calendarView: state.calendarView, weekMode: state.weekMode, weekDensity: state.weekDensity, planView: state.planView,
+        calendarView: state.calendarView, weekZoom: state.weekZoom, planView: state.planView,
         filter: state.taskView, category: state.taskCategory, sort: state.taskSort,
         search: $('task-search').value, scroll: window.scrollY,
         collapsed: [...state.taskCollapsed], recentCollapsed: state.recentCollapsed,
@@ -126,8 +142,7 @@ if (__CALENDER_PREVIEW__) {
       if (['calendar', 'tasks', 'plan', 'settings'].includes(saved.page)) state.page = saved.page;
       if (['calendar', 'tasks', 'plan'].includes(saved.settingsReturnPage)) settingsReturnPage = saved.settingsReturnPage;
       if (['day', 'week', 'month', 'year'].includes(saved.calendarView)) state.calendarView = saved.calendarView;
-      if (['overview', 'timeline'].includes(saved.weekMode)) state.weekMode = saved.weekMode;
-      if (['compact', 'standard', 'relaxed'].includes(saved.weekDensity)) state.weekDensity = saved.weekDensity;
+      if (typeof saved.weekZoom === 'number' && saved.weekZoom >= WEEK_ZOOM_MIN && saved.weekZoom <= WEEK_ZOOM_MAX) state.weekZoom = saved.weekZoom;
       if (['day', 'week', 'month'].includes(saved.planView)) state.planView = saved.planView;
       if (['all', 'upcoming', 'important', 'undated', 'completed'].includes(saved.filter)) state.taskView = saved.filter;
       if (saved.category === null || typeof saved.category === 'string') state.taskCategory = saved.category;
@@ -285,41 +300,6 @@ function showError(id, error) {
   node.textContent = error?.message || String(error);
   node.hidden = false;
 }
-function paintNoteFold(fold, expanded) {
-  fold.classList.toggle('is-expanded', expanded);
-  const summary = fold.querySelector('.note-toggle');
-  if (!summary) return;
-  summary.setAttribute('aria-expanded', String(expanded));
-  summary.setAttribute('aria-label', `${expanded ? '收起' : '展开'}备注：${fold.dataset.noteTitle || ''}`);
-}
-function syncNoteFoldState(fold) {
-  const expanded = fold.open, key = fold.dataset.noteKey;
-  if (key) { if (expanded) expandedNoteKeys.add(key); else expandedNoteKeys.delete(key); }
-  paintNoteFold(fold, expanded);
-}
-function noteFold(kind, item) {
-  const key = `${kind}:${item.id}`;
-  const fold = el('details', 'note-fold');
-  fold.dataset.noteFold = '';
-  fold.dataset.noteKey = key;
-  fold.dataset.noteTitle = item.title;
-  const summary = el('summary', 'note-toggle', '备注');
-  const content = el('div', 'note-content');
-  content.id = `note-content-${++noteFoldSequence}`;
-  summary.setAttribute('aria-controls', content.id);
-  const body = el('div', 'note-body');
-  body.append(el('span', 'note-text', item.notes));
-  content.append(body);
-  fold.append(summary, content);
-  fold.open = expandedNoteKeys.has(key);
-  paintNoteFold(fold, fold.open);
-  fold.addEventListener('toggle', () => syncNoteFoldState(fold));
-  summary.addEventListener('click', event => {
-    event.preventDefault(); event.stopPropagation();
-    fold.open = !fold.open; syncNoteFoldState(fold);
-  });
-  return fold;
-}
 /* ---------- Data helpers ---------- */
 
 function rebuildEntries() {
@@ -342,17 +322,6 @@ function eventCategory(item) {
   const categories = documents?.events.categories || [];
   const id = dates.categoryId(item, categories);
   return categories.find(category => category.id === id) || categories[0] || null;
-}
-function categoryFor(kind, item) {
-  return kind === 'events' ? eventCategory(item) : taskCategory(item?.categoryId);
-}
-function categoryLabel(kind, item, colorOverride) {
-  const category = categoryFor(kind, item);
-  const node = el('span', 'category-label');
-  const dot = el('span', 'category-dot');
-  dot.style.backgroundColor = colorOverride || category?.color || '#929da7';
-  node.append(dot, document.createTextNode(category?.name || '未分类'));
-  return node;
 }
 function categoryById(kind, id) {
   return (documents?.[kind]?.categories || []).find(category => category.id === id);
@@ -384,6 +353,49 @@ function paintCountdownColor(card, item) {
 
 /* ---------- Page and navigation ---------- */
 
+function syncPageHeader() {
+  const compact = window.matchMedia('(max-width: 839.98px)').matches;
+  const week = isMobileWeekPageActive();
+  const calendarWeek = state.page === 'calendar' && state.calendarView === 'week';
+  const key = (compact ? state.page : 'wide') + (calendarWeek ? ':week' : '');
+  if (key !== pageHeaderKey) {
+    for (const { node, anchor } of pageHeaderMoves) anchor.replaceWith(node);
+    pageHeaderMoves = [];
+    const move = (id, target) => {
+      const node = $(id);
+      const anchor = document.createComment(`header-home:${id}`);
+      node.replaceWith(anchor);
+      target.append(node);
+      pageHeaderMoves.push({ node, anchor });
+    };
+    if (compact && state.page === 'tasks') move('add-task', $('page-header-action'));
+    if (compact && state.page === 'plan') move('add-plan-task', $('page-header-action'));
+    if (week) move('add-event', $('page-header-action'));
+    if (compact && state.page === 'settings') {
+      move('settings-back', $('page-header-slot'));
+      $('page-header-slot').prepend($('settings-back'));
+    }
+    pageHeaderKey = key;
+  }
+  document.body.classList.toggle('unified-mobile-header', compact);
+  document.documentElement.classList.toggle('week-view-compact', week);
+  document.body.classList.toggle('week-view-compact', week);
+  const day = state.page === 'calendar' && state.calendarView === 'day';
+  $('page-header-slot').hidden = !compact || day;
+  const title = week ? `${Number(state.selectedDate.slice(5, 7))}月`
+    : state.page === 'calendar' ? $('month-title').textContent
+    : state.page === 'plan' ? $('plan-title').textContent
+      : state.page === 'tasks' ? '任务' : '设置';
+  $('page-header-title').textContent = title || '日历';
+  $('page-header-title').setAttribute('aria-label', week ? `${formatDateFull(state.selectedDate)}所在周` : title || '日历');
+  $('page-header-title').classList.toggle('is-long', (title || '').length > 12);
+  $('calendar-legend-toggle').hidden = state.page !== 'calendar';
+  if (state.page !== 'calendar') {
+    $('calendar-legend-help').hidden = true;
+    $('calendar-legend-toggle').setAttribute('aria-expanded', 'false');
+  }
+}
+
 function applyPageVisibility() {
   for (const page of ['calendar', 'tasks', 'plan', 'settings']) $(`${page}-page`).hidden = page !== state.page;
   for (const node of document.querySelectorAll('[data-page]')) {
@@ -394,6 +406,7 @@ function applyPageVisibility() {
   $('go-today').hidden = !['calendar', 'plan'].includes(state.page);
   $('calendar-view-menu').hidden = state.page !== 'calendar';
   $('app-more-button').hidden = state.page === 'settings';
+  syncPageHeader();
 }
 function switchPage(next) {
   if (state.busy || !['calendar', 'tasks', 'plan', 'settings'].includes(next)) return;
@@ -424,6 +437,7 @@ function renderCurrentPage() {
   if (state.page === 'calendar') renderCalendar();
   else if (state.page === 'tasks') renderTasks();
   else if (state.page === 'plan') renderPlan();
+  syncPageHeader();
   updateActionAvailability();
 }
 function goToday() {
@@ -493,49 +507,42 @@ function navigatePeriod(offset) {
 }
 function selectCalendarDate(date, { anchor = true } = {}) {
   if (!validDate(date)) return;
+  const previousWeek = dates.weekDays(state.selectedDate)[0];
   state.selectedDate = date;
   if (anchor) state.monthDate = date;
-  if (state.calendarView === 'week') state.weekAutoPosition = true;
+  if (state.calendarView === 'week') state.weekAutoPosition = previousWeek !== dates.weekDays(date)[0];
   renderCalendar();
 }
 function paintCalendarHeading() {
   const view = state.calendarView;
   const [year, month] = state.monthDate.split('-').map(Number);
-  let title = '', subtitle = '', prevLabel = '', nextLabel = '';
+  let title = '', subtitle = '';
   if (view === 'month') {
     title = `${year}年 ${month}月`;
     subtitle = '点击日期查看当天安排';
-    prevLabel = '上个月'; nextLabel = '下个月';
   } else if (view === 'day') {
     title = dateHeading(state.selectedDate);
     subtitle = lunarText(state.selectedDate) || '当天安排';
-    prevLabel = '前一天'; nextLabel = '后一天';
   } else if (view === 'week') {
     const week = dates.weekDays(state.selectedDate);
     title = `${formatDateShort(week[0])} – ${formatDateShort(week[6])}`;
     subtitle = `${week[0].slice(0, 4)}年 · 第 ${dates.isoWeekNumber(state.selectedDate)} 周`;
-    prevLabel = '上一周'; nextLabel = '下一周';
   } else {
     title = `${year}年`;
     subtitle = '按 06:00–22:00 定时安排着色';
-    prevLabel = '上一年'; nextLabel = '下一年';
   }
   $('month-title').textContent = title;
   $('calendar-subtitle').textContent = subtitle;
-  $('previous-month').setAttribute('aria-label', prevLabel);
-  $('next-month').setAttribute('aria-label', nextLabel);
-  $('previous-month').disabled = !periodNext(-1);
-  $('next-month').disabled = !periodNext(1);
   const viewLabels = { day: '日', week: '周', month: '月', year: '年' };
   for (const node of document.querySelectorAll('[data-calendar-view]')) {
     const pressed = node.dataset.calendarView === view;
-    node.setAttribute('aria-pressed', String(pressed));
-    if (node.getAttribute('role') === 'menuitemradio') node.setAttribute('aria-checked', String(pressed));
+    node.setAttribute('aria-checked', String(pressed));
   }
   const menuLabel = $('calendar-view-menu-label');
   if (menuLabel) menuLabel.textContent = viewLabels[view] || '月';
   const menuButton = $('calendar-view-menu');
   if (menuButton) menuButton.setAttribute('aria-label', `切换日历视图，当前${viewLabels[view] || '月'}视图`);
+  syncPageHeader();
 }
 function openViewMenu() {
   const button = $('calendar-view-menu');
@@ -599,6 +606,42 @@ function toggleDayMoreMenu() {
 }
 function paintCalendarNote(text) { $('calendar-period-note').textContent = text; }
 
+/* ---------- Mobile week view layout ---------- */
+
+function wantsMobileWeekLayout() {
+  return state.calendarView === 'week' && window.innerWidth < 840;
+}
+function isMobileWeekPageActive() { return wantsMobileWeekLayout() && state.page === 'calendar'; }
+
+function syncWeekLayout() {
+  const week = state.calendarView === 'week';
+  const details = $('week-agenda-details');
+  const tasks = $('day-tasks-section');
+  if (week && !weekTasksAnchor) {
+    weekTasksAnchor = document.createComment('day-tasks-home');
+    tasks.replaceWith(weekTasksAnchor);
+    details.append(tasks);
+  } else if (!week && weekTasksAnchor) {
+    weekTasksAnchor.replaceWith(tasks);
+    weekTasksAnchor = null;
+    details.open = false;
+  }
+  details.hidden = !week;
+  $('calendar-page').classList.toggle('mobile-week-layout', wantsMobileWeekLayout());
+}
+
+function syncWeekViewHeight() {
+  if (!isMobileWeekPageActive() || document.querySelector('dialog[open]')) return;
+  const page = $('calendar-page');
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop || 0;
+  const bottom = top + (viewport?.height || window.innerHeight);
+  const navTop = document.querySelector('.bottom-nav').getBoundingClientRect().top;
+  const available = Math.max(0, Math.min(bottom, navTop) - Math.max(top, page.getBoundingClientRect().top));
+  page.style.setProperty('--week-view-height', `${available}px`);
+  syncWeekZoomBounds();
+}
+
 /* ---------- Mobile day view layout ---------- */
 
 function isNarrowDayViewport() { return window.innerWidth < 840; }
@@ -640,12 +683,20 @@ function restoreDayContentScroll() {
 function syncDayViewHeight() {
   if (!mobileDayLayoutActive || state.page !== 'calendar' || document.querySelector('dialog[open]')) return;
   const page = $('calendar-page');
-  const viewportHeight = window.visualViewport?.height || window.innerHeight;
+  const visualViewport = window.visualViewport;
+  const viewportHeight = visualViewport?.height || window.innerHeight;
+  const viewportTop = visualViewport?.offsetTop || 0;
   const rect = page.getBoundingClientRect();
-  const nav = document.querySelector('.bottom-nav');
-  const bottomOverlap = nav ? nav.getBoundingClientRect().height : 0;
-  const available = Math.max(200, viewportHeight - Math.max(0, rect.top) - bottomOverlap - 8);
-  page.style.setProperty('--day-view-height', `${Math.round(available)}px`);
+  const navRect = document.querySelector('.bottom-nav')?.getBoundingClientRect();
+  const visibleTop = Math.max(rect.top, viewportTop);
+  const visibleBottom = Math.min(viewportTop + viewportHeight, navRect?.top ?? (viewportTop + viewportHeight));
+  // Header, navigation and their safe-area padding are already represented by
+  // the measured boundaries. The usual 8px breathing room yields first to the
+  // 44px collapse handle, without forcing a minimum host below navigation.
+  const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+  const bottomGap = Math.min(8, Math.max(0, visibleHeight - 44));
+  const available = Math.max(0, visibleHeight - bottomGap);
+  page.style.setProperty('--day-view-height', `${available}px`);
 }
 
 function activateMobileDayLayout() {
@@ -709,7 +760,7 @@ function syncMobileDayLayout({ preserveBrowseMonth = false } = {}) {
   document.body.classList.toggle('day-view-compact', pageActive);
   $('mobile-day-header-info').hidden = !pageActive;
   $('calendar-view-menu').hidden = state.page !== 'calendar';
-  $('day-calendar-navigation').hidden = !pageActive;
+  syncPageHeader();
   if (pageActive) {
     if (window.scrollY !== 0) window.scrollTo(0, 0);
     if (dayCalendar) dayCalendar.mount({ preserveBrowseMonth });
@@ -840,9 +891,9 @@ function openEntryEditor(entry) {
   const event = findEvent(entry.id);
   if (event) openEditor('events', event);
 }
-function entryAriaLabel(entry) {
+function entryAriaLabel(entry, action = '编辑') {
   const range = entry.allDay ? '全天' : `${entry.startTime}–${entry.endTime}`;
-  return `${entry.entryType === 'task' ? '编辑任务计划' : '编辑日程'}：${entry.title}，${entry.date}，${range}${entry.important ? '，重要' : ''}${entry.location ? `，${entry.location}` : ''}`;
+  return `${action}${entry.entryType === 'task' ? '任务计划' : '日程'}：${entry.title}，${entry.date}，${range}${entry.important ? '，重要' : ''}${entry.location ? `，${entry.location}` : ''}`;
 }
 function entryButton(entry, className, { showTime = true, compact = false } = {}) {  const node = el('button', className);
   node.type = 'button';
@@ -864,14 +915,79 @@ function entryButton(entry, className, { showTime = true, compact = false } = {}
   if (showTime) node.append(el('span', 'timeline-event-time', `${entry.startTime}–${entry.endTime}`));
   return node;
 }
-function entryWeekButton(entry, classes, { compact = false } = {}) {
-  const node = entryButton(entry, classes, { compact });
-  const time = node.querySelector('.timeline-event-time');
-  if (time) time.className = 'week-event-time';
-  const title = node.querySelector('.timeline-event-title');
-  if (title) title.className = 'week-event-name';
+function closeWeekEntryDetails() {
+  $('week-entry-details').hidden = true;
+  $('week-entry-list').replaceChildren();
+}
+
+function showWeekEntryDetails(entries) {
+  const panel = $('week-entry-details');
+  $('week-agenda-details').open = false;
+  panel.dataset.selectedDate = state.selectedDate;
+  panel.dataset.version = String(entryVersion);
+  $('week-entry-date').textContent = dateHeading(entries[0].date);
+  $('week-entry-list').replaceChildren(...entries.map(entry => {
+    const row = el('article', 'week-entry-row');
+    const title = el('h3', '', entry.title);
+    const edit = button('text-button', '编辑：' + entry.title);
+    edit.textContent = '编辑';
+    edit.addEventListener('click', () => {
+      closeWeekEntryDetails();
+      openEntryEditor(entry);
+    });
+    const time = entry.allDay ? '全天' : entry.startTime + '–' + entry.endTime;
+    row.append(title, edit, el('p', 'muted', time));
+    if (entry.location) row.append(el('p', 'muted', entry.location));
+    return row;
+  }));
+  panel.hidden = false;
+  panel.scrollTop = 0;
+  $('week-entry-close').focus({ preventScroll: true });
+}
+
+function weekEntryButton(entries, className) {
+  const first = entries[0];
+  const node = button(className, entries.map(entry => entryAriaLabel(entry, '查看')).join('；'));
+  node.style.setProperty('--item-color', first.color || 'var(--primary)');
+  node.addEventListener('click', () => showWeekEntryDetails(entries));
   return node;
 }
+
+// The shared layout assigns the same column count to a connected run of events.
+function appendWeekEvents(column, entries, hourHeight, dayWidth) {
+  const items = dates.layoutWeekEvents(entries, 24 * 60 / hourHeight);
+  const gap = 2;
+  for (let i = 0; i < items.length;) {
+    const first = items[i++];
+    let end = first.displayEnd;
+    const group = [first.event];
+    const merge = first.columns > 1 && dayWidth / first.columns - 2 * gap - 6 < 24;
+    while (merge && i < items.length && items[i].displayStart < end) {
+      const next = items[i++];
+      group.push(next.event);
+      end = Math.max(end, next.displayEnd);
+    }
+    const columns = merge ? 1 : first.columns;
+    const node = weekEntryButton(group, 'week-event');
+    node.style.top = `calc(${first.displayStart} / 60 * var(--week-hour-height))`;
+    node.style.height = `calc(${end - first.displayStart} / 60 * var(--week-hour-height))`;
+    node.style.left = 'calc(' + (merge ? 0 : first.column / columns * 100) + '% + ' + gap + 'px)';
+    node.style.width = 'calc(' + 100 / columns + '% - ' + gap * 2 + 'px)';
+    node.dataset.minutes = String(end - first.displayStart);
+    const title = el('span', 'week-event-name', first.event.title);
+    node.append(title);
+    if (merge) {
+      node.classList.add('is-group');
+      node.dataset.merge = '1';
+      node.append(el('span', 'week-event-meta', '共' + group.length + '项'));
+    } else if (first.event.location) {
+      node.append(el('span', 'week-event-meta', first.event.location));
+    }
+    paintWeekEventText(node, (end - first.displayStart) * hourHeight / 60);
+    column.append(node);
+  }
+}
+
 function eventCard(entry) {
   const taskEntry = entry.entryType === 'task';
   const ended = calendarEntryRules.isEndedToday(entry, todayStr, now);
@@ -915,17 +1031,18 @@ function sortPlannedTasks(tasks) {
 }
 function renderDayPanel() {
   const date = state.selectedDate;
-  const entries = dayEntries(date);
   const planned = documents.tasks.tasks.filter(task => task.plannedDate === date);
-  const eventCount = entries.filter(entry => entry.entryType === 'event').length;
-  const projected = entries.filter(entry => entry.entryType === 'task').length;
-  const pendingPlanned = planned.filter(task => !task.completed).length;
-  $('day-title').textContent = `${dateHeading(date)}${date === todayStr ? ' · 今天' : ''}`;
-  $('day-subtitle').textContent = `${eventCount} 项日程${projected ? ` · ${projected} 项时间计划` : ''} · ${pendingPlanned} 项待办`;
-  $('agenda').replaceChildren(...entries.map(eventCard));
-  $('agenda-empty').hidden = entries.length > 0;
   $('day-tasks').replaceChildren(...sortPlannedTasks(planned).map(task => taskCard(task, { planDate: date })));
   $('day-tasks-empty').hidden = planned.length > 0;
+  if (state.calendarView === 'week') {
+    $('week-agenda-summary').textContent = formatDateShort(date) + ' · ' + planned.length + ' 项';
+    return;
+  }
+  const entries = dayEntries(date);
+  $('day-title').textContent = dateHeading(date);
+  $('day-subtitle').textContent = `${entries.length} 项安排`;
+  $('agenda').replaceChildren(...entries.map(eventCard));
+  $('agenda-empty').hidden = entries.length > 0;
   updateDayCopyPasteButtons();
   renderDayCountdownSummary();
   paintDayViewHeader();
@@ -1022,78 +1139,318 @@ function saveWeekScroll() {
   if (!weekTimelineVisible || !weekScrollContext) return;
   const scroll = $('week-timeline-scroll');
   if (!scroll || scroll.clientWidth <= 0) return;
-  weekScrollMemory.set(`${weekScrollContext.weekStart}|${weekScrollContext.density}`, {
+  weekScrollMemory.set(weekScrollContext.key, {
     top: scroll.scrollTop, left: scroll.scrollLeft,
   });
 }
+function weekHourHeightBounds(mobile = wantsMobileWeekLayout()) {
+  const base = WEEK_BASE_HOUR_HEIGHTS[mobile ? 'mobile' : 'wide'];
+  const min = base * WEEK_ZOOM_MIN;
+  const max = base * WEEK_ZOOM_MAX;
+  if (!mobile) return [min, max];
+  // The phone timeline stretches to fill the panel, so the smallest hour height
+  // must still cover the visible area or a blank band shows below 24:00.
+  const visible = $('week-timeline-scroll')?.clientHeight || 0;
+  return [visible > 48 ? Math.max(min, visible / 24) : min, max];
+}
+function weekHourHeight(mobile = wantsMobileWeekLayout()) {
+  const [min, max] = weekHourHeightBounds(mobile);
+  const base = WEEK_BASE_HOUR_HEIGHTS[mobile ? 'mobile' : 'wide'];
+  return Math.min(max, Math.max(min, base * state.weekZoom));
+}
+function paintWeekEventText(node, height) {
+  const merge = node.dataset.merge === '1';
+  const lines = Math.max(1, Math.floor((height - 6) / (merge ? 13 : 15)));
+  const key = String(lines);
+  if (node.dataset.ln === key) return;
+  node.dataset.ln = key;
+  const title = node.firstElementChild;
+  const meta = node.children[1] || null;
+  if (merge) title.hidden = lines === 1;
+  else if (meta) meta.hidden = lines < 3;
+  const metaShown = Boolean(meta) && !meta.hidden;
+  if (!title.hidden) title.style.webkitLineClamp = String(Math.max(1, lines - (metaShown ? 1 : 0)));
+}
+function refreshWeekEventText(grid, hourHeight) {
+  for (const node of grid.querySelectorAll('.week-event')) {
+    paintWeekEventText(node, Number(node.dataset.minutes || 0) * hourHeight / 60);
+  }
+}
+function syncWeekZoomBounds() {
+  if (!weekTimelineVisible || !weekScrollContext) return;
+  if (weekHourHeight() !== weekScrollContext.hourHeight) applyWeekZoom(state.weekZoom);
+}
+// Pinch (two fingers) and Ctrl+wheel adjust the hour height continuously; the
+// anchor point keeps the time under the gesture fixed while scrollTop rescales.
+function applyWeekZoom(zoom, anchorClientY) {
+  if (!weekTimelineVisible) return;
+  const scroll = $('week-timeline-scroll');
+  const grid = $('week-timeline').firstElementChild;
+  if (!scroll || !grid) return;
+  const mobile = wantsMobileWeekLayout();
+  const base = WEEK_BASE_HOUR_HEIGHTS[mobile ? 'mobile' : 'wide'];
+  const [min, max] = weekHourHeightBounds(mobile);
+  const next = Math.min(max, Math.max(min, base * zoom));
+  state.weekZoom = next / base;
+  const prev = weekScrollContext?.hourHeight || next;
+  if (next === prev) return;
+  // Read geometry before any write so the frame flushes layout once.
+  const rect = scroll.getBoundingClientRect();
+  const scrollTop = scroll.scrollTop;
+  grid.style.setProperty('--week-hour-height', `${Math.round(next * 100) / 100}px`);
+  grid.classList.toggle('zoom-dense', next < WEEK_ZOOM_DENSE_BELOW);
+  if (Math.abs(next - weekTextHeight) >= 2) {
+    refreshWeekEventText(grid, next);
+    weekTextHeight = next;
+  }
+  const anchor = Math.max(rect.top, Math.min(anchorClientY ?? rect.top + rect.height / 2, rect.bottom));
+  const viewY = anchor - rect.top;
+  scroll.scrollTop = (scrollTop + viewY) * next / prev - viewY;
+  if (weekScrollContext) weekScrollContext.hourHeight = next;
+  clearTimeout(weekZoomSettleTimer);
+  weekZoomSettleTimer = setTimeout(settleWeekZoom, 300);
+}
+let weekZoomFrame = 0;
+let weekZoomPending = null;
+// Gesture events arrive faster than frames; coalesce so each frame lays out once.
+function requestWeekZoom(zoom, anchorClientY) {
+  weekZoomPending = { zoom, anchorClientY };
+  if (weekZoomFrame) return;
+  weekZoomFrame = requestAnimationFrame(() => {
+    weekZoomFrame = 0;
+    const pending = weekZoomPending;
+    weekZoomPending = null;
+    if (pending) applyWeekZoom(pending.zoom, pending.anchorClientY);
+  });
+}
+function settleWeekZoom() {
+  writeStored('calender-week-zoom', String(state.weekZoom));
+  if (state.calendarView !== 'week' || !weekTimelineVisible || !weekScrollContext) return;
+  // Only rebuild when the minimum displayed event length drifted enough to matter.
+  const rendered = weekScrollContext.minMinutes || 0;
+  const desired = 1440 / weekScrollContext.hourHeight;
+  if (rendered && Math.abs(desired - rendered) < 4) return;
+  renderWeekTimeline(dates.weekDays(state.selectedDate));
+}
+// Rubber-band at the scroll bounds: instead of exposing blank overscroll area,
+// stretch the whole grid with a compositor-only scaleY anchored at the far edge.
+// Covers slow drags, fling releases (velocity pulse) and wheel/trackpad overscroll.
+function setupWeekEdgeStretch() {
+  const scroll = $('week-timeline-scroll');
+  const grid = () => $('week-timeline').firstElementChild;
+  let mode = null;
+  let pull = 0;
+  let lastY = 0;
+  let lastT = 0;
+  let velocity = 0;
+  let gridHeight = 0;
+  let animFrame = 0;
+  let wheelTimer = 0;
+  // iOS-style rational damping: initial slope 0.55 (immediate resistance),
+  // asymptote capped at 20% of the viewport so the table never turns jelly-like.
+  const STRETCH_SLOPE = 0.55;
+  const dampDim = () => scroll.clientHeight * 0.2;
+  const damped = p => {
+    const d = dampDim();
+    return d * (1 - 1 / (STRETCH_SLOPE * Math.abs(p) / d + 1));
+  };
+  const atTop = () => scroll.scrollTop <= 0;
+  const atBottom = () => scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1;
+  const stopAnim = () => {
+    if (animFrame) { cancelAnimationFrame(animFrame); animFrame = 0; }
+  };
+  const clearTransform = g => {
+    g.style.transform = '';
+    gridHeight = 0;
+  };
+  const paint = p => {
+    const g = grid();
+    if (!g) return;
+    if (!gridHeight) gridHeight = g.offsetHeight || 1;
+    g.style.transformOrigin = p >= 0 ? 'top center' : 'bottom center';
+    g.style.transform = `scaleY(${1 + damped(p) / gridHeight})`;
+  };
+  // Critically damped spring toward 0 carrying the release velocity, so the
+  // return starts at full speed instead of easing out of a hover.
+  const SPRING_W = 21;
+  const springBack = (p0, v0) => {
+    stopAnim();
+    if (!grid()) return;
+    const start = performance.now();
+    const step = now => {
+      const t = (now - start) / 1000;
+      const p = (p0 + (v0 + SPRING_W * p0) * t) * Math.exp(-SPRING_W * t);
+      const g = grid();
+      // A settle re-render can momentarily empty the timeline; keep the chain alive.
+      if (!g) { animFrame = requestAnimationFrame(step); return; }
+      if (Math.abs(p) < 0.4 || t > 1.2) { clearTransform(g); animFrame = 0; return; }
+      paint(p);
+      animFrame = requestAnimationFrame(step);
+    };
+    animFrame = requestAnimationFrame(step);
+  };
+  const abort = () => {
+    const from = pull;
+    pull = 0;
+    mode = null;
+    velocity = 0;
+    const g = grid();
+    if (!g) return;
+    if (Math.abs(from) < 1) { stopAnim(); clearTransform(g); return; }
+    springBack(from, 0);
+  };
+  const release = event => {
+    if (event?.touches?.length) lastY = event.touches[0].clientY;
+    let v = Math.max(-4000, Math.min(4000, velocity * 1000));
+    const from = pull;
+    pull = 0;
+    mode = null;
+    velocity = 0;
+    const g = grid();
+    if (!g) return;
+    if (atTop()) { if (from === 0) v = Math.max(0, v); }
+    else if (atBottom()) { if (from === 0) v = Math.min(0, v); }
+    else v = 0;
+    if (Math.abs(from) < 0.5 && Math.abs(v) < 60) { stopAnim(); clearTransform(g); return; }
+    springBack(from, v);
+  };
+  scroll.addEventListener('touchstart', event => {
+    stopAnim();
+    clearTimeout(wheelTimer);
+    if (event.touches.length !== 1) { mode = null; return; }
+    mode = null;
+    pull = 0;
+    gridHeight = 0;
+    velocity = 0;
+    lastY = event.touches[0].clientY;
+    lastT = event.timeStamp;
+  }, { passive: true });
+  scroll.addEventListener('touchmove', event => {
+    const y = event.touches[0].clientY;
+    const dt = Math.max(1, event.timeStamp - lastT);
+    lastT = event.timeStamp;
+    const dy = y - lastY;
+    lastY = y;
+    velocity = velocity * 0.7 + Math.max(-8, Math.min(8, dy / dt)) * 0.3;
+    if (event.touches.length !== 1) return;
+    const maxScroll = scroll.scrollHeight - scroll.clientHeight;
+    if (mode === null) {
+      if (scroll.scrollTop <= 0 && dy > 0) mode = 'top';
+      else if (scroll.scrollTop >= maxScroll - 1 && dy < 0) mode = 'bottom';
+      else return;
+    }
+    if (mode === 'top' ? scroll.scrollTop > 0 : scroll.scrollTop < maxScroll - 1) return abort();
+    pull += dy;
+    if (mode === 'top' ? pull <= 0 && dy < 0 : pull >= 0 && dy > 0) {
+      pull = 0;
+      mode = null;
+      const g = grid();
+      if (g) clearTransform(g);
+      return;
+    }
+    event.preventDefault();
+    paint(pull);
+  }, { passive: false });
+  for (const type of ['touchend', 'touchcancel']) scroll.addEventListener(type, release, { passive: true });
+  scroll.addEventListener('wheel', event => {
+    if (event.ctrlKey) return;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroll.clientHeight : 1;
+    const delta = event.deltaY * unit;
+    if (!delta) return;
+    const dir = atTop() && delta < 0 ? 1 : atBottom() && delta > 0 ? -1 : 0;
+    if (!dir) {
+      if (pull || animFrame) abort();
+      return;
+    }
+    event.preventDefault();
+    stopAnim();
+    clearTimeout(wheelTimer);
+    const cap = dampDim() * 3;
+    pull = Math.max(-cap, Math.min(cap, pull + dir * Math.abs(delta) * 0.9));
+    paint(pull);
+    wheelTimer = setTimeout(() => {
+      const from = pull;
+      pull = 0;
+      const g = grid();
+      if (!g) return;
+      if (Math.abs(from) < 1) { stopAnim(); clearTransform(g); return; }
+      springBack(from, 0);
+    }, 90);
+  }, { passive: false });
+}
+function setupWeekZoomGestures() {
+  const scroll = $('week-timeline-scroll');
+  const span = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  const midY = touches => (touches[0].clientY + touches[1].clientY) / 2;
+  let pinch = null;
+  scroll.addEventListener('touchstart', event => {
+    if (event.touches.length !== 2) { pinch = null; return; }
+    event.preventDefault();
+    pinch = { span: span(event.touches), zoom: state.weekZoom };
+  }, { passive: false });
+  scroll.addEventListener('touchmove', event => {
+    if (!pinch || event.touches.length < 2) return;
+    event.preventDefault();
+    const next = span(event.touches);
+    if (next > 0 && pinch.span > 0) requestWeekZoom(pinch.zoom * next / pinch.span, midY(event.touches));
+  }, { passive: false });
+  for (const type of ['touchend', 'touchcancel']) {
+    scroll.addEventListener(type, event => { if (event.touches.length < 2) pinch = null; }, { passive: true });
+  }
+  scroll.addEventListener('wheel', event => {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroll.clientHeight : 1;
+    requestWeekZoom(state.weekZoom * Math.exp(-event.deltaY * unit / 240), event.clientY);
+  }, { passive: false });
+}
 function renderWeek(autoPosition = false) {
-  const weekly = state.weekMode === 'timeline';
-  if (!weekly) weekTimelineVisible = false;
-  $('week-overview').hidden = weekly;
-  $('week-timeline-wrap').hidden = !weekly;
-  for (const node of document.querySelectorAll('[data-week-mode]')) node.setAttribute('aria-pressed', String(node.dataset.weekMode === state.weekMode));
   const week = dates.weekDays(state.selectedDate);
-  $('week-range-note').textContent = `周一到周日 · 点击日期查看当天`;
-  if (weekly) renderWeekTimeline(week, autoPosition);
-  else renderWeekOverview(week, autoPosition);
+  const panel = $('week-entry-details');
+  if (panel.dataset.selectedDate !== state.selectedDate || panel.dataset.version !== String(entryVersion)) closeWeekEntryDetails();
+  renderWeekTimeline(week, autoPosition);
   paintCalendarNote(`第 ${dates.isoWeekNumber(state.selectedDate)} 周`);
 }
-function renderWeekOverview(week, autoPosition = false) {
-  const strip = $('week-overview');
-  const previousWeek = strip.dataset.weekStart;
-  const previousLeft = strip.scrollLeft;
-  const cards = week.map(day => {
-    const entries = dayEntries(day);
-    const node = el('button', `week-overview-card${day === state.selectedDate ? ' is-selected' : ''}${day === todayStr ? ' is-today' : ''}`);
-    node.type = 'button';
-    node.dataset.weekDate = day;
-    node.setAttribute('aria-pressed', String(day === state.selectedDate));
-    node.setAttribute('aria-label', `${day} ${weekday(day, true)}，${entries.length} 项安排`);
-    const head = el('span', 'week-overview-head');
-    head.append(el('span', 'week-overview-weekday', weekday(day)), el('span', 'week-overview-number', String(Number(day.slice(8)))));
-    node.append(head, el('span', 'week-overview-label', lunarText(day)));
-    const list = el('span', 'week-overview-events');
-    entries.slice(0, 3).forEach(entry => {
-      const line = el('span', 'week-preview');
-      line.style.setProperty('--item-color', entry.color || 'var(--primary)');
-      line.append(el('span', 'week-preview-text', `${entry.allDay ? '全天 ' : `${entry.startTime} `}${entry.title}`));
-      list.append(line);
-    });
-    if (entries.length > 3) list.append(el('span', 'week-overview-count', `还有 ${entries.length - 3} 项`));
-    node.append(list);
-    node.addEventListener('click', () => selectCalendarDate(day));
-    return node;
-  });
-  strip.dataset.weekStart = week[0];
-  strip.replaceChildren(...cards);
-  if (autoPosition || previousWeek !== week[0]) {
-    requestAnimationFrame(() => {
-      const selected = [...strip.children].find(node => node.dataset.weekDate === state.selectedDate);
-      if (selected) strip.scrollLeft = Math.max(0, selected.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2);
-    });
-  } else {
-    strip.scrollLeft = previousLeft;
-  }
-}
 function renderWeekTimeline(week, autoPosition = false) {
-  const hourHeight = WEEK_HOUR_HEIGHTS[state.weekDensity] || 48;
+  const mobile = wantsMobileWeekLayout();
+  const hourHeight = weekHourHeight(mobile);
   const grid = el('div', 'week-timeline-grid');
-  grid.style.setProperty('--week-hour-height', `${hourHeight}px`);
-  grid.append(el('div', 'week-corner'));
+  grid.style.setProperty('--week-hour-height', `${Math.round(hourHeight * 100) / 100}px`);
+  grid.classList.toggle('zoom-dense', hourHeight < WEEK_ZOOM_DENSE_BELOW);
+  const header = el('div', 'week-timeline-grid');
+  const corner = el('div', 'week-corner');
+  corner.append(el('span', 'week-number', String(dates.isoWeekNumber(state.selectedDate))));
+  corner.setAttribute('aria-label', `第 ${dates.isoWeekNumber(state.selectedDate)} 周`);
+  header.append(corner);
   for (const [index, day] of week.entries()) {
-    const head = el('button', `week-day-head${day === todayStr ? ' is-today' : ''}${day === state.selectedDate ? ' is-selected' : ''}`);
+    const rest = holidays.isRestDay(day);
+    const makeup = !rest && isWeekend(day);
+    const labels = lunar.getLabels(day) || [];
+    const head = el('button', `week-day-head${day === todayStr ? ' is-today' : ''}${day === state.selectedDate ? ' is-selected' : ''}${rest ? ' is-rest' : ''}`);
     head.type = 'button';
     head.dataset.weekDate = day;
-    head.setAttribute('aria-label', `${day} ${weekday(day, true)}，${dayEntries(day).length} 项安排`);
-    head.append(el('span', '', `周${WEEKDAYS_SHORT[index]}`), el('span', 'week-date', String(Number(day.slice(8)))));
-    grid.append(head);
+    head.setAttribute('aria-pressed', String(day === state.selectedDate));
+    head.setAttribute('aria-label', `${day} ${weekday(day, true)}，${labels.map(label => label.text).join('、')}，${makeup ? '调休上班' : rest ? '休息日' : '工作日'}，${dayEntries(day).length} 项安排`);
+    const group = el('span', 'week-date-group');
+    group.append(el('span', 'week-date', String(Number(day.slice(8)))));
+    const label = el('span', 'week-lunar', labels[0]?.text || '');
+    label.title = labels.map(item => item.text).join('、');
+    group.append(label);
+    if (rest || makeup) group.append(el('span', 'week-rest-badge', makeup ? '班' : '休'));
+    head.append(el('span', 'week-weekday', WEEKDAYS_SHORT[index]), group);
+    header.append(head);
   }
-  grid.append(el('div', 'week-allday-label', '全天'));
-  for (const day of week) {
-    const cell = el('div', 'week-allday-cell');
-    const allDay = dayEntries(day).filter(entry => entry.allDay);
-    for (const entry of allDay) cell.append(entryWeekButton(entry, 'week-allday-event'));
-    grid.append(cell);
+  if (week.some(day => dayEntries(day).some(entry => entry.allDay))) {
+    header.append(el('div', 'week-allday-label', '全天'));
+    for (const day of week) {
+      const cell = el('div', 'week-allday-cell');
+      for (const entry of dayEntries(day).filter(entry => entry.allDay)) {
+        const node = weekEntryButton([entry], 'week-allday-event');
+        node.textContent = entry.title;
+        cell.append(node);
+      };
+      header.append(cell);
+    }
   }
   const axis = el('div', 'week-axis');
   for (let hour = 0; hour <= 24; hour++) {
@@ -1103,72 +1460,53 @@ function renderWeekTimeline(week, autoPosition = false) {
     if (hour === 24) label.style.transform = 'translateY(-100%)';
     axis.append(label);
   }
+  if (week.includes(todayStr)) {
+    const label = el('span', 'week-now-label', `${pad2(now.getHours())}:${pad2(now.getMinutes())}`);
+    label.style.top = `calc(${currentMinutes() / 60} * var(--week-hour-height))`;
+    axis.append(label);
+  }
   grid.append(axis);
+  $('week-timeline-head').replaceChildren(header);
+  const dayWidth = header.querySelector('.week-day-head').getBoundingClientRect().width || (window.innerWidth - 36) / 7;
   for (const day of week) {
     const column = el('div', `week-col${day === todayStr ? ' is-today' : ''}${holidays.isRestDay(day) ? ' is-rest' : ''}`);
-    for (let hour = 0; hour < 24; hour++) {
-      const line = el('div', 'week-hour-line');
-      line.style.top = `calc(${hour} * var(--week-hour-height))`;
-      column.append(line);
-      const half = el('div', 'week-hour-line half');
-      half.style.top = `calc(${hour + .5} * var(--week-hour-height))`;
-      column.append(half);
-    }
     const timed = dayEntries(day).filter(entry => !entry.allDay);
-    const minimumMinutes = 24 * 60 / hourHeight;
-    for (const item of dates.layoutWeekEvents(timed, minimumMinutes)) {
-      const entry = item.event;
-      const height = (item.displayEnd - item.displayStart) * hourHeight / 60;
-      const node = entryWeekButton(entry, 'week-event', { compact: height < 46 });
-      node.style.top = `${item.displayStart * hourHeight / 60}px`;
-      node.style.height = `${height}px`;
-      node.style.left = `calc(${item.column / item.columns * 100}% + 3px)`;
-      node.style.width = `calc(${100 / item.columns}% - 6px)`;
-      node.classList.toggle('is-shared', item.columns > 1);
-      column.append(node);
-    }
+    appendWeekEvents(column, timed, hourHeight, dayWidth);
     if (day === todayStr) {
       const line = el('div', 'week-now');
-      line.style.top = `${currentMinutes() / 60 * hourHeight}px`;
+      line.style.top = `calc(${currentMinutes() / 60} * var(--week-hour-height))`;
       column.append(line);
     }
     grid.append(column);
   }
   $('week-timeline').replaceChildren(grid);
   const scroll = $('week-timeline-scroll');
-  const colWidth = Math.max(1, (scroll.scrollWidth - 44) / 7);
-  const dayArea = Math.max(0, scroll.clientWidth - 44);
-  const selectedIndex = Math.max(0, week.indexOf(state.selectedDate));
-  const centeredLeft = Math.max(0, selectedIndex * colWidth - (dayArea - colWidth) / 2);
-  const initialTop = state.selectedDate === todayStr ? Math.max(0, (now.getHours() - 4) * hourHeight) : 6 * hourHeight;
+  syncWeekViewHeight();
+  const initialTop = (week.includes(todayStr) ? Math.max(0, now.getHours() - 4) : 7) * hourHeight;
   const previous = weekScrollContext;
+  const key = `${week[0]}|${mobile ? 'mobile' : 'wide'}`;
   let target;
   if (autoPosition) {
-    target = { left: centeredLeft, top: initialTop };
-  } else if (previous && previous.weekStart === week[0] && previous.density !== state.weekDensity) {
-    const old = weekScrollMemory.get(`${previous.weekStart}|${previous.density}`) || { left: 0, top: 0 };
+    target = { left: 0, top: initialTop };
+  } else if (previous && previous.weekStart === week[0] && previous.hourHeight !== hourHeight) {
+    const old = weekScrollMemory.get(previous.key) || { left: 0, top: 0 };
     target = { left: old.left, top: old.top * hourHeight / previous.hourHeight };
   } else {
-    target = weekScrollMemory.get(`${week[0]}|${state.weekDensity}`) || { left: centeredLeft, top: initialTop };
+    target = weekScrollMemory.get(key) || { left: 0, top: initialTop };
   }
-  weekScrollContext = { weekStart: week[0], density: state.weekDensity, hourHeight };
+  weekScrollContext = { weekStart: week[0], hourHeight, minMinutes: 1440 / hourHeight, key };
+  weekTextHeight = hourHeight;
   weekTimelineVisible = true;
-  scroll.scrollLeft = target.left;
-  scroll.scrollTop = target.top;
-  weekScrollMemory.set(`${week[0]}|${state.weekDensity}`, { top: scroll.scrollTop, left: scroll.scrollLeft });
-  updateWeekVisibleRange();
-}
-function updateWeekVisibleRange() {
-  if (state.calendarView !== 'week' || state.weekMode !== 'timeline' || !documents) return;
-  const scroll = $('week-timeline-scroll');
-  const week = dates.weekDays(state.selectedDate);
-  const colWidth = Math.max(1, (scroll.scrollWidth - 44) / 7);
-  const dayArea = Math.max(1, scroll.clientWidth - 44);
-  const first = Math.max(0, Math.min(6, Math.round(scroll.scrollLeft / colWidth)));
-  const last = Math.max(first, Math.min(6, Math.ceil((scroll.scrollLeft + dayArea) / colWidth) - 1));
-  $('week-visible-range').textContent = first === 0 && last === 6
-    ? '当前显示完整一周'
-    : `当前显示 ${formatDateShort(week[first])}–${formatDateShort(week[last])}，左右滑动查看完整一周`;
+  const restore = () => {
+    if (!weekTimelineVisible || weekScrollContext?.key !== key) return;
+    syncWeekViewHeight();
+    scroll.scrollLeft = target.left;
+    scroll.scrollTop = target.top;
+    saveWeekScroll();
+  };
+  if (scroll.clientHeight > 0) restore();
+  else requestAnimationFrame(restore);
+  requestAnimationFrame(syncWeekViewHeight);
 }
 
 /* ---------- Year view ---------- */
@@ -1194,7 +1532,7 @@ function renderYear() {
     heading.type = 'button';
     heading.dataset.yearMonthOpen = month.key;
     heading.setAttribute('aria-label', `${month.month} 月，打开月历`);
-    heading.append(el('span', '', `${month.month}月`), el('span', '', '查看月历'));
+    heading.append(el('span', '', `${month.month}月`));
     section.append(heading);
     const weekdays = el('div', 'year-weekdays');
     weekdays.setAttribute('aria-hidden', 'true');
@@ -1228,7 +1566,7 @@ function renderYear() {
     view.append(section);
   }
   $('year-view').replaceChildren(view);
-  $('year-summary').textContent = `${year} 年 · ${covered} 天有定时安排 · 点击月份查看月历`;
+  $('year-summary').textContent = `${covered} 天有定时安排`;
   $('year-date-input').value = state.selectedDate;
   paintCalendarNote('按 16 小时占用比例着色');
 }
@@ -1254,7 +1592,9 @@ function renderCalendar() {
   const autoPosition = state.weekAutoPosition;
   state.weekAutoPosition = false;
   if (view === 'day' && isMobileDayPageActive()) saveDayContentScroll();
+  if (view !== 'week') closeWeekEntryDetails();
   const mobileDay = syncMobileDayLayout();
+  syncWeekLayout();
   $('calendar-page').classList.toggle('week-mode', view === 'week');
   $('calendar-page').classList.toggle('year-mode', view === 'year');
   $('mobile-day-view').hidden = !mobileDay;
@@ -1304,32 +1644,35 @@ function taskCard(item, options = {}) {
   body.setAttribute('aria-label', `编辑任务：${item.title}`);
   body.append(el('span', 'record-title', item.title));
   const meta = el('span', 'record-meta');
-  meta.append(categoryLabel('tasks', item));
-  if (item.dueDate) {
-    meta.append(el('span', 'meta-sep', '·'));
+  if (item.dueDate && !item.completed && options.dueGroup !== 'today') {
     const due = selectors.dueLabel(item, todayStr);
     const dueLine = el('span', 'task-due-line');
-    dueLine.append(`截止 ${selectors.formatTaskDate(item.dueDate, todayStr)}`);
-    if (due.text !== '—') {
+    const dateLabel = selectors.formatTaskDate(item.dueDate, todayStr);
+    dueLine.append(`截止 ${dateLabel}`);
+    if (due.text !== '—' && !['今天', '明天'].includes(dateLabel)) {
       const remaining = el('span', due.className || '', ` · ${due.text}`);
       dueLine.append(remaining);
     }
     meta.append(dueLine);
   }
-  if (item.plannedDate) {
-    meta.append(el('span', 'meta-sep', '·'));
+  if (item.plannedDate && !item.completed && (item.plannedDate !== options.planDate || item.plannedStartTime)) {
     const planned = el('span', 'task-plan-line');
-    const text = `${selectors.formatTaskDate(item.plannedDate, todayStr)}${item.plannedStartTime ? ` ${item.plannedStartTime}–${item.plannedEndTime}` : ''}`;
-    planned.append(el('span', '', `计划 ${text}`));
+    const range = item.plannedStartTime ? `${item.plannedStartTime}–${item.plannedEndTime}` : '';
+    const plannedLabel = item.plannedDate === todayStr ? '今天' : selectors.formatTaskDate(item.plannedDate, todayStr);
+    const text = item.plannedDate === options.planDate ? range
+      : `计划 ${plannedLabel}${range ? ` ${range}` : ''}`;
+    planned.append(el('span', '', text));
     meta.append(planned);
   }
   if (item.completed && item.completedAt) {
-    meta.append(el('span', 'meta-sep', '·'), el('span', '', `完成 ${selectors.completedTimeLabel(item.completedAt, todayStr)}`));
+    meta.append(el('span', '', `完成 ${selectors.completedTimeLabel(item.completedAt, todayStr)}`));
   }
-  body.append(meta);
+  if (meta.childNodes.length) {
+    body.append(meta);
+    card.classList.add('has-meta');
+  }
   body.addEventListener('click', () => openEditor('tasks', item));
   main.append(body);
-  if (item.notes) main.append(noteFold('tasks', item));
   const star = button('task-star', `重要任务：${item.title}`, item.important ? 'starFilled' : 'star');
   star.setAttribute('aria-pressed', String(item.important));
   star.addEventListener('click', () => performMutation('tasks', { type: 'star', id: item.id }));
@@ -1359,6 +1702,7 @@ function groupToggle(key, expanded, onToggle) {
 }
 function renderTasks() {
   if (!documents) return;
+  syncPageHeader();
   const tasks = documents.tasks.tasks;
   const counts = selectors.viewCounts(tasks, { categoryFilter: state.taskCategory, search: state.taskSearch, baseDate: todayStr });
   for (const node of document.querySelectorAll('#task-filters [data-filter]')) {
@@ -1389,9 +1733,11 @@ function renderTasks() {
   }
   for (const node of categoryButtons) node.addEventListener('click', () => {
     state.taskCategory = node.dataset.category === '__all' ? null : node.dataset.category;
+    $('task-category-menu').open = false;
     renderTasks();
   });
   categoryRow.replaceChildren(...categoryButtons);
+  $('task-category-label').textContent = state.taskCategory === null ? '全部分类' : taskCategory(state.taskCategory).name;
   $('task-sort').value = state.taskSort;
   $('task-sort').disabled = state.taskView === 'completed';
   const pending = tasks.filter(task => !task.completed).length;
@@ -1412,7 +1758,7 @@ function renderTasks() {
     heading.querySelector('.task-group-count').textContent = String(group.items.length);
     section.append(heading);
     const body = el('div', 'task-group-body');
-    for (const task of group.items) body.append(taskCard(task));
+    for (const task of group.items) body.append(taskCard(task, { dueGroup: group.key }));
     section.append(body);
     return section;
   });
@@ -1477,6 +1823,7 @@ function renderPlan() {
   const unplanned = documents.tasks.tasks.filter(task => !task.completed && !task.plannedDate).length;
   $('plan-title').textContent = title;
   $('plan-subtitle').textContent = `${documents.tasks.tasks.filter(task => !task.completed).length} 项待办 · ${unplanned} 项待安排`;
+  syncPageHeader();
   $('plan-previous').disabled = !planStep(-1);
   $('plan-next').disabled = !planStep(1);
   $('plan-previous').setAttribute('aria-label', state.planView === 'month' ? '上个月' : state.planView === 'week' ? '上一周' : '前一天');
@@ -1938,6 +2285,8 @@ function resetCategoryForm() {
   $('cancel-category-edit').hidden = true;
   $('category-delete-panel').hidden = true;
   $('category-error').hidden = true;
+  $('category-editor').open = false;
+  $('category-editor').querySelector('summary').textContent = '新增分类';
 }
 function renderCategoryManager() {
   if (!categoryManager) return;
@@ -1959,6 +2308,8 @@ function renderCategoryManager() {
       $('category-name').value = category.name;
       $('category-color').value = category.color;
       $('category-form-title').textContent = `编辑${categoryTitle(kind)}`;
+      $('category-editor').open = true;
+      $('category-editor').querySelector('summary').textContent = '编辑分类';
       $('cancel-category-edit').hidden = false;
       $('category-delete-panel').hidden = true;
       $('category-error').hidden = true;
@@ -1984,6 +2335,7 @@ function promptDeleteCategory(category) {
   $('category-transfer-field').hidden = !$('category-transfer').options.length;
   $('confirm-category-delete').disabled = !$('category-transfer').options.length;
   $('category-delete-panel').hidden = false;
+  $('category-editor').open = false;
   $('category-error').hidden = true;
 }
 async function confirmDeleteCategory() {
@@ -2171,6 +2523,8 @@ function openCountdownManager() {
   $('countdown-lead').disabled = false;
   updateCountdownLeadOptions(null, 'countdown');
   renderCountdownList();
+  $('countdown-editor').open = false;
+  $('countdown-editor').querySelector('summary').textContent = '新增特殊日';
   $('countdown-dialog').showModal();
 }
 function updateCountdownLeadOptions(selected, kind) {
@@ -2192,25 +2546,19 @@ function renderCountdownList() {
   for (const item of items) {
     const rule = countdownRules.describe(item, todayStr);
     const dateInfo = countdownDateInfo(item);
-    const nextLabel = countdownNextLabel(item);
     const card = el('article', `countdown-item${item.pinned ? ' is-pinned' : ''}`);
     card.dataset.id = item.id;
     card.dataset.kind = item.kind;
     paintCountdownColor(card, item);
-    const main = el('div', 'countdown-main');
+    const main = el('button', 'countdown-main record-body');
+    main.type = 'button';
+    main.setAttribute('aria-label', `编辑特殊日：${item.title}`);
+    main.addEventListener('click', () => editCountdown(item));
     main.append(el('div', 'countdown-title', item.title));
     const meta = el('div', 'countdown-meta');
-    meta.append(
-      el('span', '', dateInfo.listLabel),
-      el('span', '', item.kind === 'countup' ? '正数日' : '倒数日'),
-      el('span', '', item.repeat === 'yearly' ? '每年重复' : '不重复'),
-    );
-    if (dateInfo.startLabel) meta.append(el('span', '', dateInfo.startLabel));
-    if (nextLabel) meta.append(el('span', '', nextLabel));
+    meta.append(el('span', '', dateInfo.listLabel));
     if (rule) meta.append(el('span', 'countdown-days', rule.label));
-    if (item.leadDays != null) meta.append(el('span', '', `提前 ${item.leadDays} 天显示`));
     main.append(meta);
-    if (item.notes) main.append(el('div', 'record-meta', item.notes));
     const actions = el('div', 'countdown-actions');
     const pin = button('icon-button quiet', item.pinned ? '取消置顶' : '置顶', 'pin');
     pin.setAttribute('aria-pressed', String(Boolean(item.pinned)));
@@ -2221,16 +2569,16 @@ function renderCountdownList() {
         if (!$('editor').open) renderCurrentPage();
       }
     });
-    const edit = button('icon-button quiet', `编辑特殊日：${item.title}`, 'edit');
-    edit.addEventListener('click', () => editCountdown(item));
     const remove = button('icon-button quiet', `删除特殊日：${item.title}`, 'trash');
     remove.addEventListener('click', () => deleteCountdown(item));
-    actions.append(pin, edit, remove);
+    actions.append(pin, remove);
     card.append(main, actions);
     list.append(card);
   }
 }
 function editCountdown(item) {
+  $('countdown-editor').open = true;
+  $('countdown-editor').querySelector('summary').textContent = '编辑特殊日';
   countdownEditing = { id: item.id, calendar: item.dateCalendar || null, originalColor: item.color ?? null };
   countdownColorTouched = false;
   $('countdown-title').value = item.title;
@@ -2280,6 +2628,8 @@ async function submitCountdown(event) {
     $('countdown-form').reset();
     $('countdown-color').value = '#c75b55';
     $('countdown-form-title').textContent = '添加特殊日';
+    $('countdown-editor').open = false;
+    $('countdown-editor').querySelector('summary').textContent = '新增特殊日';
     $('cancel-countdown-edit').hidden = true;
     $('countdown-date-lunar').hidden = true;
     $('countdown-repeat').disabled = false;
@@ -2291,13 +2641,22 @@ async function submitCountdown(event) {
   } catch (error) { showError('countdown-error', error); }
   finally { busy = false; $('save-countdown').disabled = false; updateActionAvailability(); }
 }
-async function deleteCountdown(item) {
+function deleteCountdown(item) {
   if (busy) return;
-  if (!window.confirm(`删除特殊日“${item.title}”？此操作会立即保存。`)) return;
+  pendingCountdownDelete = item;
+  $('delete-title').textContent = '删除这条记录？';
+  $('delete-description').textContent = `将删除特殊日“${item.title}”，10 秒内可在提示中撤销。`;
+  $('delete-dialog').showModal();
+}
+async function confirmCountdownDelete() {
+  const item = pendingCountdownDelete;
+  if (!item || busy) return;
   const index = countdownItems().findIndex(entry => entry.id === item.id);
   if (index < 0) return;
   const copy = clone(item);
   if (await performMutation('countdowns', { type: 'delete', id: item.id }, { render: false })) {
+    pendingCountdownDelete = null;
+    $('delete-dialog').close();
     countdownEditing = null;
     if ($('countdown-dialog').open) $('countdown-dialog').close();
     renderCurrentPage();
@@ -2448,44 +2807,78 @@ async function exportBackup(full = false) {
 
 /* ---------- Swipe and clock ---------- */
 
-function initializeMonthSwipe() {
-  const view = $('month-view');
-  let gesture = null;
-  view.addEventListener('pointerdown', event => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (state.calendarView !== 'month' || busy) return;
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, horizontal: false, moved: false };
-  });
-  view.addEventListener('pointermove', event => {
-    if (!gesture || event.pointerId !== gesture.id) return;
-    const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
-    if (!gesture.moved && Math.hypot(dx, dy) > 8) gesture.moved = true;
-    if (!gesture.horizontal && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-      gesture.horizontal = true;
-    }
-    if (gesture.horizontal) gesture.dx = dx;
-  });
-  const finish = event => {
-    if (!gesture || event.pointerId !== gesture.id) return;
-    const current = gesture;
-    gesture = null;
-    if (current.horizontal && Math.abs(current.dx || 0) > 52) {
-      suppressMonthClick = true;
-      setTimeout(() => { suppressMonthClick = false; }, 0);
-      navigatePeriod((current.dx || 0) < 0 ? 1 : -1);
-    }
-  };
-  view.addEventListener('pointerup', finish);
-  view.addEventListener('pointercancel', event => {
-    if (!gesture || event.pointerId !== gesture.id) return;
-    gesture = null;
-    suppressMonthClick = false;
-  });
-  view.addEventListener('click', event => {
-    if (!suppressMonthClick) return;
+function initializeCalendarSwipe() {
+  // The week header browses periods while its time grid scrolls vertically.
+  // The day calendar retains its own three-stage gestures.
+  const surfaces = [
+    { element: $('month-view'), view: 'month' },
+    { element: $('year-view'), view: 'year' },
+    { element: document.querySelector('.app-header'), heading: true },
+    { element: document.querySelector('.calendar-heading'), heading: true },
+  ];
+  for (const { element, view, heading } of surfaces) {
+    let gesture = null;
+    let suppressClick = false;
+    const reset = () => {
+      const previous = gesture;
+      gesture = null;
+      if (previous && element.hasPointerCapture(previous.id)) element.releasePointerCapture(previous.id);
+    };
+    element.addEventListener('pointerdown', event => {
+      if (gesture || event.isPrimary === false) { reset(); return; }
+      suppressClick = false;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (!documents || busy || state.page !== 'calendar' || document.querySelector('dialog[open]')) return;
+      if (view && state.calendarView !== view) return;
+      if (heading && (isMobileDayPageActive() || event.target.closest('button, input, select, textarea, a, [role="menu"]'))) return;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, view: state.calendarView, axis: null };
+    });
+    element.addEventListener('pointermove', event => {
+      if (!gesture || event.pointerId !== gesture.id) return;
+      const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+      if (!gesture.axis) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) gesture.axis = 'y';
+        else if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+          gesture.axis = 'x';
+          suppressClick = true;
+          try { element.setPointerCapture(event.pointerId); } catch { /* Synthetic/cancelled pointers have no capture. */ }
+        }
+      }
+      if (gesture.axis === 'x') event.preventDefault();
+    });
+    element.addEventListener('pointerup', event => {
+      if (!gesture || event.pointerId !== gesture.id) return;
+      const current = gesture;
+      const dx = event.clientX - current.x, dy = event.clientY - current.y;
+      reset();
+      if (current.axis === 'x' && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.35
+          && state.page === 'calendar' && state.calendarView === current.view && !busy) {
+        navigatePeriod(dx < 0 ? 1 : -1);
+      }
+    });
+    element.addEventListener('pointercancel', reset);
+    element.addEventListener('lostpointercapture', event => {
+      if (event.target === element) reset();
+    });
+    window.addEventListener('blur', reset);
+    document.addEventListener('pointerdown', event => {
+      if (gesture && event.pointerId !== gesture.id) reset();
+    }, true);
+    element.addEventListener('click', event => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+  }
+  // Hardware keyboards and assistive input can browse without visible arrows.
+  document.addEventListener('keydown', event => {
+    if (!['PageUp', 'PageDown'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (state.page !== 'calendar' || busy || isMobileDayPageActive() || document.querySelector('dialog[open]')
+        || event.target.closest('input, textarea, select, [contenteditable="true"], [role="menu"]')) return;
     event.preventDefault();
-    event.stopPropagation();
-  }, true);
+    navigatePeriod(event.key === 'PageDown' ? 1 : -1);
+  });
 }
 function refreshMobileAgendaTimeStates() {
   if (!isMobileDayPageActive() || renderedAgendaVersion !== entryVersion || renderedAgendaDate !== state.selectedDate) return false;
@@ -2525,6 +2918,7 @@ function syncVisualViewport() {
   const height = window.visualViewport?.height || window.innerHeight;
   document.documentElement.style.setProperty('--visual-height', `${Math.round(height)}px`);
   syncDayViewHeight();
+  syncWeekViewHeight();
   if (isMobileDayPageActive() && dayCalendar) dayCalendar.resize();
 }
 function refreshSystemBars() {
@@ -2544,7 +2938,6 @@ function paintTodayIcon() {
 
 function paintStaticIcons() {
   const iconsByButton = {
-    'previous-month': 'left', 'next-month': 'right',
     'plan-previous': 'left', 'plan-next': 'right',
     'copy-day': 'copy', 'paste-day': 'paste',
     'day-more-button': 'more',
@@ -2567,7 +2960,6 @@ function initializeControls() {
   dayCalendar = createDayCalendar({
     element: $('day-calendar'),
     contentScrollElement: $('day-content-scroll'),
-    navigationElement: $('day-calendar-navigation'),
     getSelectedDate: () => state.selectedDate,
     getToday: () => todayStr,
     getEntries: date => dayEntries(date),
@@ -2593,13 +2985,24 @@ function initializeControls() {
   $('settings-back').addEventListener('click', () => switchPage(settingsReturnPage));
   $('calendar-view-menu').addEventListener('click', event => { event.stopPropagation(); toggleViewMenu(); });
   $('day-more-button').addEventListener('click', event => { event.stopPropagation(); toggleDayMoreMenu(); });
+  $('calendar-legend-toggle').addEventListener('click', () => {
+    const help = $('calendar-legend-help');
+    help.hidden = !help.hidden;
+    $('calendar-legend-toggle').setAttribute('aria-expanded', String(!help.hidden));
+  });
   document.addEventListener('click', event => {
     if (!event.target.closest('.app-more-menu-wrap')) closeAppMoreMenu();
     if (!event.target.closest('.calendar-view-menu-wrap')) closeViewMenu();
     if (!event.target.closest('.day-actions')) closeDayMoreMenu();
+    if (!event.target.closest('#task-category-menu')) $('task-category-menu').open = false;
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    if ($('task-category-menu').open) {
+      $('task-category-menu').open = false;
+      $('task-category-label').focus();
+      return;
+    }
     if (!$('calendar-view-menu-list').hidden) { closeViewMenu(); $('calendar-view-menu').focus(); }
     else if (!$('app-more-menu').hidden) closeAppMoreMenu({ focus: true });
     else if ($('day-more-menu').classList.contains('is-open')) { closeDayMoreMenu(); $('day-more-button').focus(); }
@@ -2607,17 +3010,8 @@ function initializeControls() {
   document.addEventListener('close', event => {
     if (event.target instanceof HTMLDialogElement) syncVisualViewport();
   }, true);
-  for (const node of document.querySelectorAll('[data-week-mode]')) node.addEventListener('click', () => {
-    state.weekMode = node.dataset.weekMode;
-    writeStored('calender-week-mode', state.weekMode);
-    renderCalendar();
-  });
-  $('week-density').value = state.weekDensity;
-  $('week-density').addEventListener('change', event => {
-    state.weekDensity = event.target.value;
-    writeStored('calender-week-density', state.weekDensity);
-    if (state.calendarView === 'week') renderCalendar();
-  });
+  setupWeekZoomGestures();
+  setupWeekEdgeStretch();
   for (const node of document.querySelectorAll('[data-plan-view]')) node.addEventListener('click', () => {
     state.planView = node.dataset.planView;
     writeStored('calender-plan-view', state.planView);
@@ -2631,8 +3025,6 @@ function initializeControls() {
   $('task-sort').addEventListener('change', event => { state.taskSort = event.target.value; renderTasks(); });
   $('recent-toggle').addEventListener('click', () => { state.recentCollapsed = !state.recentCollapsed; renderTasks(); });
   $('go-today').addEventListener('click', () => { goToday(); closeAppMoreMenu({ focus: true }); });
-  $('previous-month').addEventListener('click', () => navigatePeriod(-1));
-  $('next-month').addEventListener('click', () => navigatePeriod(1));
   $('add-event').addEventListener('click', () => openEditor('events'));
   $('add-day-task').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
   $('add-task').addEventListener('click', () => openEditor('tasks'));
@@ -2653,14 +3045,12 @@ function initializeControls() {
   $('year-date-input').addEventListener('change', event => {
     if (validDate(event.target.value)) selectYearDate(event.target.value);
   });
-  $('week-timeline-scroll').addEventListener('scroll', () => {
-    saveWeekScroll();
-    if (weekRangeFrame) return;
-    weekRangeFrame = requestAnimationFrame(() => { weekRangeFrame = null; updateWeekVisibleRange(); });
-  }, { passive: true });
+  $('week-timeline-scroll').addEventListener('scroll', saveWeekScroll, { passive: true });
+  $('week-entry-close').addEventListener('click', closeWeekEntryDetails);
+  $('week-agenda-details').addEventListener('toggle', event => {
+    if (event.currentTarget.open) closeWeekEntryDetails();
+  });
   $('week-panel').addEventListener('click', event => {
-    const entryNode = event.target.closest('[data-entry-id]');
-    if (entryNode) { openEntryEditor(entryById.get(entryNode.dataset.entryId)); return; }
     const dateNode = event.target.closest('[data-week-date]');
     if (dateNode) selectCalendarDate(dateNode.dataset.weekDate);
   });
@@ -2703,7 +3093,8 @@ function initializeControls() {
     $('delete-dialog').showModal();
   });
   $('cancel-delete').addEventListener('click', () => { if (!busy) $('delete-dialog').close(); });
-  $('confirm-delete').addEventListener('click', deleteRecord);
+  $('confirm-delete').addEventListener('click', () => pendingCountdownDelete ? confirmCountdownDelete() : deleteRecord());
+  $('delete-dialog').addEventListener('close', () => { pendingCountdownDelete = null; });
   $('discard-dialog').addEventListener('cancel', event => { event.preventDefault(); $('discard-dialog').close(); });
   $('cancel-discard').addEventListener('click', () => $('discard-dialog').close());
   $('confirm-discard').addEventListener('click', () => { $('discard-dialog').close(); closeEditorNow(); });
@@ -2734,6 +3125,8 @@ function initializeControls() {
     $('countdown-form').reset();
     $('countdown-color').value = '#c75b55';
     $('countdown-form-title').textContent = '添加特殊日';
+    $('countdown-editor').open = false;
+    $('countdown-editor').querySelector('summary').textContent = '新增特殊日';
     $('cancel-countdown-edit').hidden = true;
     updateCountdownLeadOptions(null, 'countdown');
     $('countdown-repeat').disabled = false;
@@ -2802,12 +3195,14 @@ function initializeControls() {
   window.addEventListener('focus', () => refreshClock(true));
   window.addEventListener('resize', () => {
     syncVisualViewport();
+    syncPageHeader();
+    if (!documents) return;
     if (state.calendarView === 'day') {
       const wanted = wantsMobileDayLayout();
       if (state.page === 'calendar' && wanted !== mobileDayLayoutActive) renderCalendar();
       else syncMobileDayLayout();
     }
-    if (state.calendarView === 'week' && state.page === 'calendar') updateWeekVisibleRange();
+    if (state.calendarView === 'week' && state.page === 'calendar') renderCalendar();
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncVisualViewport);
@@ -2817,7 +3212,7 @@ function initializeControls() {
   document.addEventListener('scroll', () => {
     if (!document.querySelector('dialog[open]')) state.scroll[state.page] = window.scrollY;
   }, { passive: true });
-  initializeMonthSwipe();
+  initializeCalendarSwipe();
 }
 
 /* ---------- Initialize ---------- */
