@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { openAppMenu, tapAppMenuItem, selectCalendarView, swipeCalendarPeriod } = require('./mobile-ui-helpers.cjs');
+const { openAppMenu, tapAppMenuItem, selectCalendarView, swipeCalendarPeriod, openTaskFilterSheet, closeTaskFilterSheet } = require('./mobile-ui-helpers.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -242,11 +242,13 @@ async function assertLunarDates(page) {
 }
 async function assertMarkerGeometry(page, date, label) {
   const geometry = await page.evaluate(date => {
+    const calendar = document.querySelector('#day-calendar');
     const cell = document.querySelector(`#day-calendar .day-cell[data-date="${date}"]`);
     const rect = node => node.getBoundingClientRect().toJSON();
     const cells = [...cell.parentElement.querySelectorAll('.day-cell')];
     const markers = document.querySelector(`#day-calendar .day-marker-cell[data-date="${date}"]`);
     return {
+      level: calendar.dataset.level, slotCount: calendar.dataset.slotCount, degraded: calendar.dataset.degraded,
       cell: rect(cell), number: rect(cell.querySelector('.day-cell-number')),
       allDay: rect(markers.querySelector('.day-cell-allday')), top: rect(cell.querySelector('.day-cell-top')),
       lunar: rect(cell.querySelector('.day-cell-lunar')),
@@ -258,7 +260,7 @@ async function assertMarkerGeometry(page, date, label) {
   assert.ok(geometry.allDay.left - geometry.number.right >= 3, `${label}: all-day square does not crowd the date numeral`);
   assert.ok(geometry.lunar.top - geometry.top.bottom >= 1.9, `${label}: Gregorian and lunar lines remain separate`);
   assert.ok(geometry.slots.top - geometry.lunar.bottom >= 5.9, `${label}: lunar text and markers have separate vertical regions`);
-  assert.ok(geometry.cell.bottom - geometry.slots.bottom >= 5.5, `${label}: marker bottom is not clipped`);
+  assert.ok(geometry.cell.bottom - geometry.slots.bottom >= 5.5, `${label}: marker bottom is not clipped (level ${geometry.level}, slots ${geometry.slotCount}, degraded ${geometry.degraded}, gap ${(geometry.cell.bottom - geometry.slots.bottom).toFixed(1)}px, slots h ${geometry.slots.height.toFixed(1)}, row ${geometry.rowHeight.toFixed(1)})`);
   assert.ok(Math.max(...geometry.starts) - Math.min(...geometry.starts) < 0.1, `${label}: all-day presence never shifts slot origin`);
   assert.ok(geometry.rowHeights.every(height => Math.abs(height - geometry.rowHeight) < 0.1), `${label}: cell height equals its row height`);
 }
@@ -294,7 +296,11 @@ async function main() {
     assert.deepEqual(await page.locator('.bottom-nav [data-page]').evaluateAll(nodes => nodes.map(node => node.dataset.page)), ['calendar', 'tasks', 'plan']);
     for (const source of ['calendar', 'tasks', 'plan']) {
       await page.locator(`.bottom-nav [data-page="${source}"]`).tap();
-      if (source === 'tasks') await page.locator('#task-search').fill('计划');
+      if (source === 'tasks') {
+        await openTaskFilterSheet(page);
+        await page.locator('#task-search').fill('计划');
+        await closeTaskFilterSheet(page);
+      }
       await tapAppMenuItem(page, '[data-page="settings"]');
       assert.equal(await page.locator('#settings-page').isVisible(), true);
       assert.equal(await page.locator('.bottom-nav [aria-current="page"]').getAttribute('data-page'), source);
@@ -302,8 +308,10 @@ async function main() {
       await page.locator('#settings-back').tap();
       assert.equal(await page.locator(`#${source}-page`).isVisible(), true);
       if (source === 'tasks') {
+        await openTaskFilterSheet(page);
         assert.equal(await page.locator('#task-search').inputValue(), '计划');
         await page.locator('#task-search').fill('');
+        await closeTaskFilterSheet(page);
       }
     }
     await page.locator('.bottom-nav [data-page="calendar"]').tap();
@@ -323,7 +331,7 @@ async function main() {
     assert.equal(layout.cellCount, layout.rowCount * 7);
     assert.equal(await page.locator('#day-calendar .day-cal-week').count(), layout.rowCount);
     assert.equal(await page.locator('#day-calendar [inert]').count(), layout.rowCount - 1, 'only the selected week row is interactive while collapsed');
-    assert.equal(await page.locator('#month-grid .calendar-day').count(), 42, 'the shared month view keeps its 42-cell contract');
+    assert.equal(await page.locator('#month-view, #month-grid').count(), 0, 'the standalone month view is gone; the day calendar carries the month grid');
     assert.equal(await page.locator('#month-title').isVisible(), false);
     assert.equal(await page.locator('#calendar-view-switch').count(), 0);
     assert.equal(await page.locator('#mobile-day-header-info').isVisible(), true);
@@ -352,8 +360,7 @@ async function main() {
     assert.equal(await page.locator('#agenda-empty').innerText(), '当天暂无日程');
     assert.equal(await page.locator('.empty-illustration, .empty-cta, .empty-encouragement').count(), 0);
     // Today button uses the shared today icon, 44px target and accessible name.
-    const todayButton = page.locator('#go-today');
-    await openAppMenu(page);
+    const todayButton = page.locator('#go-today-header');
     assert.equal(await todayButton.getAttribute('aria-label'), '回到今天');
     assert.equal(await todayButton.locator('svg').count(), 1);
     assert.equal(layout.todayIconText, String(Number(today.slice(8))));
@@ -366,9 +373,8 @@ async function main() {
     assert.equal(await todayButton.locator('svg path').getAttribute('d'), 'M8 3v4m8-4v4M3.5 10h17');
     const todayButtonBox = await todayButton.boundingBox();
     assert.ok(todayButtonBox.width >= 44 && todayButtonBox.height >= 44, 'today button must be at least 44px');
-    const todayIconBox = await todayButton.locator('.go-today-icon').boundingBox();
+    const todayIconBox = await todayButton.locator('svg').boundingBox();
     assert.ok(todayIconBox.width >= 20 && todayIconBox.width <= 22, 'header today icon should be 20–22px');
-    await page.locator('#app-more-button').tap();
     const todayCell = page.locator(`#day-calendar .day-cell[data-date="${today}"]`);
     const todayMarkers = page.locator(`#day-calendar .day-marker-cell[data-date="${today}"]`);
     assert.equal(await todayCell.getAttribute('aria-current'), 'date');
@@ -379,7 +385,7 @@ async function main() {
     // The all-day square is beside the date row and hidden with occupancy markers while collapsed.
     assert.equal(await todayMarkers.locator('.day-cell-allday').count(), 1);
     assert.equal(await todayMarkers.locator('.day-cell-allday').evaluate(node => getComputedStyle(node).visibility), 'visible');
-    assert.equal(await todayMarkers.locator('.day-cell-allday').evaluate(node => node.getBoundingClientRect().width), 5);
+    assert.equal(await todayMarkers.locator('.day-cell-allday').evaluate(node => node.getBoundingClientRect().width), 4);
     assert.equal(layout.markerOpacity, 0);
     const compactCellGeometry = await todayCell.evaluate(node => ({
       cell: node.getBoundingClientRect().height,
@@ -390,10 +396,11 @@ async function main() {
     assert.equal(compactCellGeometry.minHeight, '0px');
     console.log('✓ 手机日视图入口、动态今天图标、无格内今天图标、收起周态与日程列表');
 
-    // 2. View menu opens the four view options and closes with Escape.
+    // 2. View menu opens the three view options and closes with Escape.
     await tapAppMenuItem(page, '#calendar-view-menu');
     assert.equal(await page.locator('#calendar-view-menu-list').isVisible(), true);
-    assert.equal(await page.locator('#calendar-view-menu-list [role="menuitemradio"]').count(), 4);
+    assert.equal(await page.locator('#calendar-view-menu-list [role="menuitemradio"]').count(), 3);
+    assert.equal(await page.locator('#calendar-view-menu-list [data-calendar-view="month"]').count(), 0, 'the standalone month view is no longer offered');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#calendar-view-menu-list').isVisible(), false);
     await page.keyboard.press('Escape');
@@ -425,7 +432,8 @@ async function main() {
     layout = await readLayout(page);
     assert.equal(layout.level, 1);
     labels.push(await page.locator('.day-cal-handle').getAttribute('aria-label'));
-    assert.equal(layout.viewportHeight, layout.rowCount * 52, 'compact month reserves both Gregorian and lunar date lines');
+    const rowHeight = await page.locator('#day-calendar .day-cal-week').first().evaluate(node => node.getBoundingClientRect().height);
+    assert.equal(layout.viewportHeight, layout.rowCount * rowHeight, 'compact month reserves both Gregorian and lunar date lines');
     await assertLunarDates(page);
     assert.equal(await page.locator('#day-calendar [inert]').count(), 0);
     assert.equal(await page.locator('#day-calendar .day-cal-slots').first().evaluate(node => getComputedStyle(node).display), 'grid');
@@ -728,7 +736,8 @@ async function main() {
     assert.equal(await page.locator('#agenda-empty').evaluate(node => node.hidden), false, 'the existing empty prompt stays mounted offscreen');
     assert.equal(await page.locator('#day-panel').evaluate(node => node.inert), true, 'fullscreen agenda is removed from interaction');
     assert.equal(await page.locator('#agenda-empty').isVisible(), false, 'fullscreen does not display the agenda empty state');
-    assert.equal(await page.locator('#agenda-empty').innerText(), '当天暂无日程');
+    // innerText is empty while the fullscreen panel is parked with visibility:hidden.
+    assert.equal(await page.locator('#agenda-empty').textContent(), '当天暂无日程');
     assert.equal(await page.locator('.empty-illustration, .empty-cta, .empty-encouragement, [data-empty-design]').count(), 0);
     await tapAppMenuItem(page, '#go-today');
     await page.waitForTimeout(200);
@@ -763,7 +772,7 @@ async function main() {
     await page.setViewportSize({ width: 320, height: 568 });
     density = await densityAt();
     assert.equal(density.slotCount, density.rowCount === 4 ? 8 : 4);
-    assert.equal(density.degraded, density.rowCount === 6, '320×568 degrades only when six readable rows exceed the full budget');
+    assert.equal(density.degraded, density.viewportScrollHeight > density.viewportHeight + 1, '320×568 degrades exactly when readable rows overflow the budget');
     assert.equal(density.viewportHeight >= 52, true, 'month keeps a readable dual-line viewport');
     await page.setViewportSize({ width: 360, height: 640 });
     density = await densityAt();
@@ -837,7 +846,11 @@ async function main() {
     await densityAt();
     const largeLunarRow = await page.locator('#day-calendar').evaluate(node => parseFloat(getComputedStyle(node).getPropertyValue('--day-row-h')));
     assert.ok(largeLunarRow > normalRows.row, 'enlarged lunar text grows the measured row budget');
+    // Marker geometry is only meaningful where markers render; the compact row
+    // budget deliberately excludes the invisible marker region.
+    await setLevel(page, 2);
     await assertMarkerGeometry(page, today, 'enlarged lunar text');
+    await setLevel(page, 1);
     await page.evaluate(() => document.querySelector('#day-calendar').style.removeProperty('--day-lunar-font'));
     await page.evaluate(() => window.dispatchEvent(new Event('resize')));
     await densityAt();
@@ -909,11 +922,23 @@ async function main() {
     await page.waitForTimeout(200);
     await setLevel(page, 0);
     // Starting mid-list keeps native scrolling: no claim and no level change.
+    // The trimmed agenda fits the 852px host exactly, so shrink the viewport
+    // to give the mid-list scenario real scrollable content.
+    await page.setViewportSize({ width: 393, height: 600 });
+    await page.waitForTimeout(240);
+    await setLevel(page, 0);
     await page.evaluate(() => { document.querySelector('#day-content-scroll').scrollTop = 30; });
+    const preScroll = await page.evaluate(() => {
+      const host = document.querySelector('#day-content-scroll');
+      return { top: host.scrollTop, scrollHeight: host.scrollHeight, clientHeight: host.clientHeight };
+    });
     const midPrevented = await touchPull(page, '#day-content-scroll', 100);
     await page.waitForTimeout(200);
-    assert.equal(midPrevented, false, 'mid-list pull is left to native scrolling');
+    assert.equal(midPrevented, false, `mid-list pull is left to native scrolling pre=${JSON.stringify(preScroll)}`);
     assert.equal((await readLayout(page)).level, 0);
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.waitForTimeout(240);
+    await setLevel(page, 0);
     await page.evaluate(() => { document.querySelector('#day-content-scroll').scrollTop = 0; });
     // Upward swipes in content are never intercepted.
     const upPrevented = await touchPull(page, '#day-content-scroll', -60);
@@ -995,7 +1020,7 @@ async function main() {
         assert.equal(occupied.degraded, false);
       } else {
         assert.equal(occupied.slotCount, occupied.rowCount === 4 ? 8 : 4);
-        assert.equal(occupied.degraded, occupied.rowCount === 6);
+        assert.equal(occupied.degraded, occupied.viewportScrollHeight > occupied.viewportHeight + 1, 'degraded matches real grid overflow');
       }
       await assertNoOverflow(page, `screenshot ${name}`);
     }

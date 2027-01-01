@@ -234,4 +234,4 @@ class TaskStore {
   }
 }
 
-module.exports = { TaskStore, validateDate, validateDateCalendar };
+module.exports = { TaskStore, validateTask, validateTaskCategories, validateDate, validateDateCalendar };

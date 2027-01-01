@@ -13,10 +13,21 @@ import { createStorage, native, saveBackup, setNativeAppearance } from './storag
 import { applySurfaces, currentAppearance, pageMode } from './appearance.js';
 import { createDayCalendar } from './day-calendar.js';
 import demoData from './demo-data.cjs';
+import syncSettings from '../../app/sync-settings.js';
+import { createCloudSync } from './cloud-sync.js';
 
 const { MobileRepository } = repositoryModule;
 const { MAX_BACKUP_BYTES } = backupModule;
 const repository = new MobileRepository(createStorage());
+const cloudSync = createCloudSync(repository, {
+  canSync: () => !!documents && !busy && !document.hidden && !document.querySelector('dialog[open]'),
+  onData: async () => {
+    undoAction = null;
+    documents = await repository.read();
+    rebuildEntries();
+    renderCurrentPage();
+  },
+});
 const $ = id => document.getElementById(id);
 const clock = () => new Date();
 const clone = value => structuredClone(value);
@@ -60,7 +71,7 @@ let now = clock();
 let todayStr = localDate(now);
 const state = {
   page: 'calendar',
-  calendarView: readStored('calender-calendar-view', ['day', 'week', 'month', 'year'], 'month'),
+  calendarView: readStored('calender-calendar-view', ['day', 'week', 'year'], 'day'),
   weekZoom: initialWeekZoom(),
   planView: readStored('calender-plan-view', ['day', 'week', 'month'], 'day'),
   selectedDate: todayStr,
@@ -83,8 +94,6 @@ let busy = false;
 let undoAction;
 let toastTimer;
 let editing;
-let labelTimer;
-const labelIndex = new Map();
 let pendingCountdownDelete = null;
 let timelineScroll = new Map();
 let eventClipboard = readEventClipboard();
@@ -104,7 +113,17 @@ let dayCalendar;
 let mobileDayLayoutActive = false;
 let mobileDayPanelAnchor = null;
 let mobileDayCountdownAnchor = null;
-let weekTasksAnchor = null;
+let trayDetent = 'peek';
+let trayY = 0;
+let trayVel = 0;
+let traySpringFrame = 0;
+let trayDrag = null;
+let navDrag = null;
+let navClickSuppress = false;
+let trayDoneExpanded = false;
+let trayHistoryGuard = false;
+let trayPopIgnore = false;
+let trayM = { yPeek: 0, yHalf: 0, yFull: 0, navH: 0, fullH: 0, desktop: false };
 let mobileDaySavedWindowScroll = 0;
 let settingsReturnPage = 'calendar';
 let pageHeaderKey = '';
@@ -141,7 +160,7 @@ if (__CALENDER_PREVIEW__) {
       if (validDate(saved.monthDate)) state.monthDate = saved.monthDate;
       if (['calendar', 'tasks', 'plan', 'settings'].includes(saved.page)) state.page = saved.page;
       if (['calendar', 'tasks', 'plan'].includes(saved.settingsReturnPage)) settingsReturnPage = saved.settingsReturnPage;
-      if (['day', 'week', 'month', 'year'].includes(saved.calendarView)) state.calendarView = saved.calendarView;
+      if (['day', 'week', 'year'].includes(saved.calendarView)) state.calendarView = saved.calendarView;
       if (typeof saved.weekZoom === 'number' && saved.weekZoom >= WEEK_ZOOM_MIN && saved.weekZoom <= WEEK_ZOOM_MAX) state.weekZoom = saved.weekZoom;
       if (['day', 'week', 'month'].includes(saved.planView)) state.planView = saved.planView;
       if (['all', 'upcoming', 'important', 'undated', 'completed'].includes(saved.filter)) state.taskView = saved.filter;
@@ -357,7 +376,8 @@ function syncPageHeader() {
   const compact = window.matchMedia('(max-width: 839.98px)').matches;
   const week = isMobileWeekPageActive();
   const calendarWeek = state.page === 'calendar' && state.calendarView === 'week';
-  const key = (compact ? state.page : 'wide') + (calendarWeek ? ':week' : '');
+  const calendarYear = state.page === 'calendar' && state.calendarView === 'year';
+  const key = (compact ? state.page : 'wide') + (calendarWeek ? ':week' : calendarYear ? ':year' : '');
   if (key !== pageHeaderKey) {
     for (const { node, anchor } of pageHeaderMoves) anchor.replaceWith(node);
     pageHeaderMoves = [];
@@ -369,8 +389,8 @@ function syncPageHeader() {
       pageHeaderMoves.push({ node, anchor });
     };
     if (compact && state.page === 'tasks') move('add-task', $('page-header-action'));
-    if (compact && state.page === 'plan') move('add-plan-task', $('page-header-action'));
-    if (week) move('add-event', $('page-header-action'));
+    if (compact && state.page === 'plan') move('add-plan-day-task', $('page-header-action'));
+    if (week || (state.page === 'calendar' && wantsMobileDayLayout())) move('add-event', $('page-header-action'));
     if (compact && state.page === 'settings') {
       move('settings-back', $('page-header-slot'));
       $('page-header-slot').prepend($('settings-back'));
@@ -380,6 +400,8 @@ function syncPageHeader() {
   document.body.classList.toggle('unified-mobile-header', compact);
   document.documentElement.classList.toggle('week-view-compact', week);
   document.body.classList.toggle('week-view-compact', week);
+  document.querySelector('.bottom-nav').style.setProperty('--tray-grip-o', week ? '0.5' : '0');
+  if (!week) hideTrayGuide();
   const day = state.page === 'calendar' && state.calendarView === 'day';
   $('page-header-slot').hidden = !compact || day;
   const title = week ? `${Number(state.selectedDate.slice(5, 7))}月`
@@ -403,8 +425,11 @@ function applyPageVisibility() {
     if (node.dataset.page === currentPage) node.setAttribute('aria-current', 'page');
     else node.removeAttribute('aria-current');
   }
-  $('go-today').hidden = !['calendar', 'plan'].includes(state.page);
+  $('go-today').hidden = window.innerWidth < 840 || !['calendar', 'plan'].includes(state.page);
+  $('go-today-header').hidden = window.innerWidth >= 840 || !['calendar', 'plan'].includes(state.page);
   $('calendar-view-menu').hidden = state.page !== 'calendar';
+  $('plan-view-menu').hidden = state.page !== 'plan';
+  if (state.page !== 'plan') closePlanViewMenu();
   $('app-more-button').hidden = state.page === 'settings';
   syncPageHeader();
 }
@@ -434,6 +459,7 @@ function renderCurrentPage() {
   now = clock();
   todayStr = localDate(now);
   paintTodayIcon();
+  syncPlanDayLayout();
   if (state.page === 'calendar') renderCalendar();
   else if (state.page === 'tasks') renderTasks();
   else if (state.page === 'plan') renderPlan();
@@ -451,15 +477,44 @@ function goToday() {
   if (previousPage !== 'calendar') switchPage('calendar');
   else renderCalendar();
 }
+function stripColumnLeft() {
+  const dayCell = document.querySelector('#day-calendar .day-cal-week .day-cell');
+  if (dayCell && dayCell.getBoundingClientRect().width > 0) return dayCell.getBoundingClientRect().left;
+  const weekHead = document.querySelector('#week-panel .week-day-head');
+  if (weekHead && weekHead.getBoundingClientRect().width > 0) return weekHead.getBoundingClientRect().left;
+  return null;
+}
+function glideStripIntoView(view, beforeLeft) {
+  const afterLeft = stripColumnLeft();
+  if (afterLeft == null) return;
+  const shift = Math.round((beforeLeft - afterLeft) * 10) / 10;
+  if (!shift) return;
+  const glide = view === 'week' ? $('week-panel') : $('day-calendar');
+  const fade = view === 'day' ? $('day-panel') : null;
+  glide.style.setProperty('--strip-shift', `${shift}px`);
+  for (const [node, cls] of [[glide, 'view-glide'], fade ? [fade, 'view-fade'] : null].filter(Boolean)) {
+    node.classList.remove('view-glide', 'view-fade');
+    void node.offsetWidth;
+    node.classList.add(cls);
+    node.addEventListener('animationend', () => node.classList.remove('view-glide', 'view-fade'), { once: true });
+  }
+}
 function switchCalendarView(view) {
-  if (!['day', 'week', 'month', 'year'].includes(view)) return;
+  if (!['day', 'week', 'year'].includes(view)) return;
   closeAppMoreMenu();
   if (state.calendarView === view) return;
   saveDayContentScroll();
   if (state.calendarView === 'day' && dayCalendar) dayCalendar.cancelGesture();
+  const from = state.calendarView;
+  const beforeLeft = from === 'day' || from === 'week' ? stripColumnLeft() : null;
   state.calendarView = view;
   writeStored('calender-calendar-view', view);
   renderCalendar();
+  // The day strip and the week head sit at different left insets (the week
+  // timeline keeps a hour-label axis), so glide the incoming dates across the
+  // gap instead of snapping them.
+  const mobileTarget = view === 'week' ? wantsMobileWeekLayout() : wantsMobileDayLayout();
+  if (beforeLeft != null && mobileTarget && !prefersReducedMotion()) glideStripIntoView(view, beforeLeft);
 }
 async function performMutation(kind, command, options = {}) {
   if (busy) return false;
@@ -469,7 +524,7 @@ async function performMutation(kind, command, options = {}) {
     documents = await repository.mutate(kind, command);
     rebuildEntries();
     if (options.animateCompleteId && !prefersReducedMotion()) {
-      const card = [...document.querySelectorAll('.task-card')].find(node => node.dataset.id === options.animateCompleteId);
+      const card = [...document.querySelectorAll('.task-card, .tray-row')].find(node => node.dataset.id === options.animateCompleteId);
       if (card) {
         card.classList.add('completing');
         await delay(170);
@@ -493,14 +548,13 @@ function updateActionAvailability() {
 /* ---------- Calendar heading and navigation ---------- */
 
 function periodNext(offset) {
-  if (state.calendarView === 'month') return dates.shiftMonth(state.monthDate, offset);
   if (state.calendarView === 'year') return dates.shiftYear(state.monthDate, offset);
   return dates.shiftDay(state.selectedDate, offset * (state.calendarView === 'week' ? 7 : 1));
 }
 function navigatePeriod(offset) {
   const next = periodNext(offset);
   if (!next) return;
-  if (state.calendarView === 'month' || state.calendarView === 'year') state.monthDate = next;
+  if (state.calendarView === 'year') state.monthDate = next;
   else { state.selectedDate = next; state.monthDate = next; }
   if (state.calendarView === 'week') state.weekAutoPosition = true;
   renderCalendar();
@@ -515,12 +569,9 @@ function selectCalendarDate(date, { anchor = true } = {}) {
 }
 function paintCalendarHeading() {
   const view = state.calendarView;
-  const [year, month] = state.monthDate.split('-').map(Number);
+  const [year] = state.monthDate.split('-').map(Number);
   let title = '', subtitle = '';
-  if (view === 'month') {
-    title = `${year}年 ${month}月`;
-    subtitle = '点击日期查看当天安排';
-  } else if (view === 'day') {
+  if (view === 'day') {
     title = dateHeading(state.selectedDate);
     subtitle = lunarText(state.selectedDate) || '当天安排';
   } else if (view === 'week') {
@@ -533,21 +584,22 @@ function paintCalendarHeading() {
   }
   $('month-title').textContent = title;
   $('calendar-subtitle').textContent = subtitle;
-  const viewLabels = { day: '日', week: '周', month: '月', year: '年' };
+  const viewLabels = { day: '日', week: '周', year: '年' };
   for (const node of document.querySelectorAll('[data-calendar-view]')) {
     const pressed = node.dataset.calendarView === view;
     node.setAttribute('aria-checked', String(pressed));
   }
   const menuLabel = $('calendar-view-menu-label');
-  if (menuLabel) menuLabel.textContent = viewLabels[view] || '月';
+  if (menuLabel) menuLabel.textContent = viewLabels[view] || '日';
   const menuButton = $('calendar-view-menu');
-  if (menuButton) menuButton.setAttribute('aria-label', `切换日历视图，当前${viewLabels[view] || '月'}视图`);
+  if (menuButton) menuButton.setAttribute('aria-label', `切换日历视图，当前${viewLabels[view] || '日'}视图`);
   syncPageHeader();
 }
 function openViewMenu() {
   const button = $('calendar-view-menu');
   const list = $('calendar-view-menu-list');
   if (!button || !list) return;
+  closePlanViewMenu();
   list.hidden = false;
   button.setAttribute('aria-expanded', 'true');
 }
@@ -555,6 +607,7 @@ function closeAppMoreMenu({ focus = false } = {}) {
   $('app-more-menu').hidden = true;
   $('app-more-button').setAttribute('aria-expanded', 'false');
   closeViewMenu();
+  closePlanViewMenu();
   if (focus) $('app-more-button').focus();
 }
 function openAppMoreMenu({ focus = false } = {}) {
@@ -589,6 +642,41 @@ function toggleViewMenu() {
   if (list.hidden) openViewMenu();
   else closeViewMenu();
 }
+function openPlanViewMenu() {
+  const button = $('plan-view-menu');
+  const list = $('plan-view-menu-list');
+  if (!button || !list) return;
+  list.hidden = false;
+  button.setAttribute('aria-expanded', 'true');
+}
+function closePlanViewMenu() {
+  const button = $('plan-view-menu');
+  const list = $('plan-view-menu-list');
+  if (!button || !list) return;
+  list.hidden = true;
+  button.setAttribute('aria-expanded', 'false');
+}
+function togglePlanViewMenu() {
+  const list = $('plan-view-menu-list');
+  if (!list) return;
+  if (list.hidden) { closeViewMenu(); openPlanViewMenu(); }
+  else closePlanViewMenu();
+}
+function switchPlanView(view) {
+  if (!['day', 'week', 'month'].includes(view)) return;
+  closeAppMoreMenu();
+  if (state.planView === view) return;
+  state.planView = view;
+  writeStored('calender-plan-view', view);
+  renderPlan();
+}
+function paintPlanViewMenu() {
+  const viewLabels = { day: '日', week: '周', month: '月' };
+  const label = $('plan-view-menu-label');
+  if (label) label.textContent = viewLabels[state.planView] || '日';
+  const button = $('plan-view-menu');
+  if (button) button.setAttribute('aria-label', `切换计划视图，当前${viewLabels[state.planView] || '日'}视图`);
+}
 function closeDayMoreMenu() {
   const menu = $('day-more-menu');
   const button = $('day-more-button');
@@ -615,18 +703,10 @@ function isMobileWeekPageActive() { return wantsMobileWeekLayout() && state.page
 
 function syncWeekLayout() {
   const week = state.calendarView === 'week';
-  const details = $('week-agenda-details');
-  const tasks = $('day-tasks-section');
-  if (week && !weekTasksAnchor) {
-    weekTasksAnchor = document.createComment('day-tasks-home');
-    tasks.replaceWith(weekTasksAnchor);
-    details.append(tasks);
-  } else if (!week && weekTasksAnchor) {
-    weekTasksAnchor.replaceWith(tasks);
-    weekTasksAnchor = null;
-    details.open = false;
-  }
-  details.hidden = !week;
+  $('week-tray').hidden = !week;
+  document.querySelector('.bottom-nav').style.setProperty('--tray-grip-o', isMobileWeekPageActive() ? '0.5' : '0');
+  if (week) trayRelayout();
+  else trayGo('peek', { instant: true });
   $('calendar-page').classList.toggle('mobile-week-layout', wantsMobileWeekLayout());
 }
 
@@ -640,6 +720,284 @@ function syncWeekViewHeight() {
   const available = Math.max(0, Math.min(bottom, navTop) - Math.max(top, page.getBoundingClientRect().top));
   page.style.setProperty('--week-view-height', `${available}px`);
   syncWeekZoomBounds();
+}
+
+/* ---------- Mobile week task tray ---------- */
+
+const DESKTOP_TRAY_PEEK_HEIGHT = 28;
+
+function trayClamp(value, min, max) { return Math.min(max, Math.max(min, value)); }
+function trayNode() { return $('week-tray'); }
+function trayDetentY(detent) {
+  return detent === 'peek' ? trayM.yPeek : detent === 'half' ? trayM.yHalf : trayM.yFull;
+}
+function trayNearestY(y) {
+  let best = trayM.yPeek;
+  let distance = Infinity;
+  for (const candidate of [trayM.yFull, trayM.yHalf, trayM.yPeek]) {
+    const d = Math.abs(candidate - y);
+    if (d < distance) { distance = d; best = candidate; }
+  }
+  return best;
+}
+function trayProgress(y) {
+  const { yPeek, yHalf } = trayM;
+  if (y >= yHalf) return trayClamp(0.5 * (yPeek - y) / Math.max(1, yPeek - yHalf), 0, 1);
+  return trayClamp(0.5 + 0.5 * (yHalf - y) / Math.max(1, yHalf), 0, 1);
+}
+
+function trayRelayout() {
+  const tray = trayNode();
+  if (!tray || tray.hidden) return;
+  const desktop = window.matchMedia('(min-width: 840px)').matches;
+  const nav = document.querySelector('.bottom-nav');
+  const navFixed = !desktop && getComputedStyle(nav).position === 'fixed';
+  const navH = navFixed ? Math.max(0, window.innerHeight - nav.getBoundingClientRect().top) : 0;
+  const safeTop = desktop ? 76 : (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-top')) || 0);
+  const fullH = Math.max(240, window.innerHeight - safeTop);
+  const halfTop = window.innerHeight * (fullH < 480 ? 0.38 : 0.5);
+  const peekTop = window.innerHeight - navH - (desktop ? DESKTOP_TRAY_PEEK_HEIGHT : 0);
+  trayM = {
+    desktop, navH, fullH,
+    yFull: 0,
+    yHalf: fullH - (window.innerHeight - halfTop),
+    yPeek: fullH - (window.innerHeight - peekTop),
+  };
+  tray.style.height = `${fullH}px`;
+  trayGo(trayDetent, { instant: true });
+}
+
+function trayApply(y) {
+  trayY = y;
+  const tray = trayNode();
+  const t = trayClamp((trayProgress(y) - 0.5) * 2, 0, 1);
+  tray.style.transform = `translateY(${y}px)`;
+  tray.style.setProperty('--tray-nav-pad', `${Math.round(trayM.navH * (1 - t))}px`);
+  tray.style.setProperty('--tray-radius', `${trayM.desktop ? 16 : Math.round(16 * (1 - t))}px`);
+  tray.style.setProperty('--tray-t', t.toFixed(3));
+  tray.style.setProperty('--tray-meta-t', (t * t).toFixed(3));
+  if (trayM.navH > 0) {
+    const nav = document.querySelector('.bottom-nav');
+    nav.style.opacity = String(1 - t);
+    nav.style.pointerEvents = t > 0.5 ? 'none' : '';
+    nav.style.setProperty('--tray-grip-o', isMobileWeekPageActive() ? (0.5 * (1 - trayClamp((trayProgress(y) * 2 - 0.35) / 0.65, 0, 1))).toFixed(3) : '0');
+    nav.style.setProperty('--tray-grip-top', `${(y - trayM.fullH + trayM.navH - 2.5).toFixed(2)}px`);
+  }
+}
+
+function traySyncHistory() {
+  const open = trayDetent !== 'peek';
+  if (open && !trayHistoryGuard) {
+    try {
+      history.pushState({ calenderTray: 1 }, '');
+      trayHistoryGuard = true;
+    } catch { trayHistoryGuard = false; }
+  } else if (!open && trayHistoryGuard) {
+    trayHistoryGuard = false;
+    trayPopIgnore = true;
+    try { history.back(); } catch { trayPopIgnore = false; }
+  }
+}
+
+function updateTrayDetentButton() {
+  const btn = $('week-tray-detent');
+  if (!btn) return;
+  btn.replaceChildren(iconSpan('chevronDown', 'chevron'));
+  if (trayDetent === 'full') {
+    btn.setAttribute('aria-label', '收起到半屏');
+  } else {
+    btn.setAttribute('aria-label', '展开到全屏');
+  }
+}
+
+function updateTrayToggle() {
+  const btn = $('week-tray-toggle');
+  if (!btn) return;
+  btn.setAttribute('aria-label', trayDetent === 'peek' ? '展开当天计划' : '收起当天计划');
+}
+
+function traySettled() {
+  let best = 'peek';
+  let distance = Infinity;
+  for (const detent of ['full', 'half', 'peek']) {
+    const d = Math.abs(trayDetentY(detent) - trayY);
+    if (d < distance) { distance = d; best = detent; }
+  }
+  trayDetent = best;
+  trayNode().dataset.detent = best;
+  trayNode().classList.toggle('is-peek', best === 'peek');
+  updateTrayDetentButton();
+  updateTrayToggle();
+  if (best !== 'peek') { closeWeekEntryDetails(); hideTrayGuide(); }
+  traySyncHistory();
+}
+
+function traySpringTo(target) {
+  cancelAnimationFrame(traySpringFrame);
+  let last = performance.now();
+  const step = stamp => {
+    const dt = trayClamp((stamp - last) / 1000, 0.008, 0.032);
+    last = stamp;
+    trayVel += (-170 * (trayY - target) - 26 * trayVel) * dt;
+    trayApply(trayY + trayVel * dt);
+    if (Math.abs(trayY - target) < 0.6 && Math.abs(trayVel) < 12) {
+      trayVel = 0;
+      trayApply(target);
+      traySettled();
+      return;
+    }
+    traySpringFrame = requestAnimationFrame(step);
+  };
+  traySpringFrame = requestAnimationFrame(step);
+}
+
+function trayGo(detent, options = {}) {
+  const tray = trayNode();
+  trayDetent = detent;
+  updateTrayToggle();
+  if (!tray || tray.hidden) { traySyncHistory(); return; }
+  cancelAnimationFrame(traySpringFrame);
+  const target = trayDetentY(detent);
+  if (options.instant || prefersReducedMotion()) {
+    trayVel = 0;
+    trayApply(target);
+    tray.dataset.detent = detent;
+    tray.classList.toggle('is-peek', detent === 'peek');
+    updateTrayDetentButton();
+    if (detent !== 'peek') closeWeekEntryDetails();
+    traySyncHistory();
+    return;
+  }
+  traySpringTo(target);
+}
+
+function trayPointerDown(event) {
+  const tray = trayNode();
+  if (tray.hidden || event.target.closest('button, input, textarea, a, select')) return;
+  const zone = event.target.closest('.week-tray-grab, .week-tray-head');
+  if (!zone) return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  event.stopPropagation();
+  cancelAnimationFrame(traySpringFrame);
+  trayVel = 0;
+  tray.classList.remove('is-peek');
+  trayDrag = {
+    id: event.pointerId,
+    zone: zone.classList.contains('week-tray-grab') ? 'grab' : 'head',
+    startY: event.clientY,
+    baseY: trayY,
+    lastY: trayY,
+    lastT: performance.now(),
+    v: 0,
+    moved: false,
+  };
+  tray.setPointerCapture(event.pointerId);
+}
+
+function trayPointerMove(event) {
+  if (!trayDrag || event.pointerId !== trayDrag.id) return;
+  const dy = event.clientY - trayDrag.startY;
+  if (!trayDrag.moved && Math.abs(dy) > 5) trayDrag.moved = true;
+  if (!trayDrag.moved) return;
+  let y = trayDrag.baseY + dy;
+  if (y < 0) y *= 0.25;
+  y = Math.min(y, trayM.yPeek);
+  const stamp = performance.now();
+  const dt = stamp - trayDrag.lastT;
+  if (dt > 0) trayDrag.v = 0.75 * trayDrag.v + 0.25 * ((y - trayDrag.lastY) / dt * 1000);
+  trayDrag.lastT = stamp;
+  trayDrag.lastY = y;
+  trayApply(y);
+}
+
+function trayPointerEnd(event, cancelled = false) {
+  if (!trayDrag || event.pointerId !== trayDrag.id) return;
+  const { moved, v, zone } = trayDrag;
+  trayDrag = null;
+  if (cancelled || !moved) {
+    if (!cancelled && zone === 'grab') trayGo(trayDetent === 'peek' ? 'half' : trayDetent === 'half' ? 'peek' : 'half');
+    else if (cancelled) traySpringTo(trayNearestY(trayY));
+    return;
+  }
+  const projected = trayY + v * 0.12;
+  traySpringTo(trayNearestY(projected));
+}
+
+const TRAY_GUIDE_KEY = 'week-tray-nav-guide-seen';
+let trayGuideArmed = readStored(TRAY_GUIDE_KEY, ['1'], '') !== '1';
+let trayGuideShowing = false;
+let trayGuideTimer = 0;
+let trayPendingCount = 0;
+
+function hideTrayGuide() {
+  if (!trayGuideShowing) return;
+  trayGuideShowing = false;
+  clearTimeout(trayGuideTimer);
+  $('week-tray-guide').classList.remove('show');
+}
+
+function maybeRunTrayGuide() {
+  if (!trayGuideArmed || trayGuideShowing || !isMobileWeekPageActive()) return;
+  if (trayPendingCount <= 0 || trayDetent !== 'peek' || document.querySelector('dialog[open]')) return;
+  trayGuideArmed = false;
+  writeStored(TRAY_GUIDE_KEY, '1');
+  setTimeout(() => {
+    if (!isMobileWeekPageActive() || trayDetent !== 'peek' || trayDrag || navDrag) return;
+    trayGuideShowing = true;
+    $('week-tray-guide').classList.add('show');
+    trayGuideTimer = setTimeout(hideTrayGuide, 2400);
+    if (!prefersReducedMotion()) {
+      traySpringTo(trayM.yPeek - 26);
+      setTimeout(() => { if (!trayDrag && !navDrag && trayDetent === 'peek') traySpringTo(trayM.yPeek); }, 320);
+    }
+  }, 600);
+}
+
+function navTrayPointerDown(event) {
+  const tray = trayNode();
+  if (trayM.navH <= 0 || tray.hidden || trayDetent === 'full') return;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  navClickSuppress = false;
+  cancelAnimationFrame(traySpringFrame);
+  trayVel = 0;
+  tray.classList.remove('is-peek');
+  navDrag = {
+    id: event.pointerId,
+    startY: event.clientY,
+    baseY: trayY,
+    lastY: trayY,
+    lastT: performance.now(),
+    v: 0,
+    moved: false,
+  };
+  event.currentTarget.setPointerCapture(event.pointerId);
+}
+
+function navTrayPointerMove(event) {
+  if (!navDrag || event.pointerId !== navDrag.id) return;
+  const dy = event.clientY - navDrag.startY;
+  if (!navDrag.moved && Math.abs(dy) > 8) navDrag.moved = true;
+  if (!navDrag.moved) return;
+  let y = navDrag.baseY + dy;
+  if (y < 0) y *= 0.25;
+  y = Math.min(y, trayM.yPeek);
+  const stamp = performance.now();
+  const dt = stamp - navDrag.lastT;
+  if (dt > 0) navDrag.v = 0.75 * navDrag.v + 0.25 * ((y - navDrag.lastY) / dt * 1000);
+  navDrag.lastT = stamp;
+  navDrag.lastY = y;
+  trayApply(y);
+}
+
+function navTrayPointerEnd(event, cancelled = false) {
+  if (!navDrag || event.pointerId !== navDrag.id) return;
+  const { moved, v } = navDrag;
+  navDrag = null;
+  if (cancelled) { traySpringTo(trayNearestY(trayY)); return; }
+  if (!moved) return;
+  navClickSuppress = true;
+  hideTrayGuide();
+  traySpringTo(trayNearestY(trayY + v * 0.12));
 }
 
 /* ---------- Mobile day view layout ---------- */
@@ -760,6 +1118,7 @@ function syncMobileDayLayout({ preserveBrowseMonth = false } = {}) {
   document.body.classList.toggle('day-view-compact', pageActive);
   $('mobile-day-header-info').hidden = !pageActive;
   $('calendar-view-menu').hidden = state.page !== 'calendar';
+  $('plan-view-menu').hidden = state.page !== 'plan';
   syncPageHeader();
   if (pageActive) {
     if (window.scrollY !== 0) window.scrollTo(0, 0);
@@ -768,6 +1127,7 @@ function syncMobileDayLayout({ preserveBrowseMonth = false } = {}) {
     syncDayViewHeight();
   } else {
     closeViewMenu();
+    closePlanViewMenu();
     closeDayMoreMenu();
     if (dayCalendar) dayCalendar.unmount();
   }
@@ -800,83 +1160,6 @@ function renderMobileDayContent() {
   $('agenda-empty').hidden = dayEntries(state.selectedDate).length > 0;
   restoreDayContentScroll();
   lastDayContentKey = dayScrollKey();
-}
-
-/* ---------- Month view ---------- */
-
-function labelStrip(date, labels) {
-  const strip = el('span', 'day-label-strip');
-  for (const label of labels) {
-    const item = el('span', `day-label${label.kind && label.kind !== 'lunar' ? ' is-festival' : ''}`, label.text);
-    strip.append(item);
-  }
-  strip.style.setProperty('--label-index', String(labelIndex.get(date) || 0));
-  return strip;
-}
-function renderMonth() {
-  const [year, month] = state.monthDate.split('-').map(Number);
-  let monthCount = 0;
-  const cells = dates.monthGrid(year, month).map(day => {
-    const entries = day.disabled ? [] : dayEntries(day.date);
-    if (day.inMonth && !day.disabled) monthCount += entries.length;
-    const labels = day.disabled ? [] : lunar.getLabels(day.date);
-    const allDay = entries.filter(entry => entry.allDay);
-    const rest = holidays.isRestDay(day.date);
-    const makeup = !rest && isWeekend(day.date);
-    const node = el('button', 'calendar-day');
-    node.type = 'button';
-    node.dataset.date = day.date;
-    node.dataset.labelCount = String(labels.length);
-    node.disabled = day.disabled;
-    node.classList.toggle('outside', !day.inMonth);
-    node.classList.toggle('today', day.date === todayStr);
-    node.classList.toggle('selected', day.date === state.selectedDate);
-    node.classList.toggle('rest', rest);
-    node.classList.toggle('makeup', makeup);
-    node.setAttribute('aria-pressed', String(day.date === state.selectedDate));
-    const labelSummary = labels.map(label => label.text).join('、') || '无农历信息';
-    const eventCount = entries.filter(entry => entry.entryType === 'event').length;
-    const planCount = entries.filter(entry => entry.entryType === 'task').length;
-    node.setAttribute('aria-label', `${day.date} ${weekday(day.date, true)}，${makeup ? '调休上班' : rest ? '休息日' : '工作日'}，${labelSummary}，${eventCount} 项日程${planCount ? `，${planCount} 项任务时间计划` : ''}${allDay.length ? `，含 ${allDay.length} 项全天` : ''}`);
-    node.append(el('span', 'day-number', String(day.day)));
-    const labelsNode = el('span', 'day-labels');
-    if (labels.length) labelsNode.append(labelStrip(day.date, labels));
-    node.append(labelsNode);
-    const marker = el('span', `day-allday-marker${allDay.length ? '' : ' is-empty'}`);
-    if (allDay.length) {
-      node.style.setProperty('--day-color', allDay[0].color || 'var(--primary)');
-      marker.title = `${allDay.length} 项全天`;
-    }
-    node.append(marker);
-    const slots = el('span', 'day-slots');
-    for (const slot of dates.daySlots(entries)) {
-      const dot = el('span', `day-slot${slot.kind ? ` has-event kind-${slot.kind}` : ''}`);
-      if (slot.kind) {
-        dot.style.setProperty('--share', String(slot.share));
-        dot.style.setProperty('--stripe', slot.event?.color || 'var(--primary)');
-      }
-      slots.append(dot);
-    }
-    node.append(slots);
-    node.addEventListener('click', () => selectCalendarDate(day.date));
-    return node;
-  });
-  $('month-grid').replaceChildren(...cells);
-  paintCalendarNote(`本月 ${monthCount} 项安排`);
-  syncLabelTimer();
-}
-function advanceLabels() {
-  if (document.hidden || state.page !== 'calendar' || state.calendarView !== 'month') return;
-  for (const node of $('month-grid').children) {
-    const count = Number(node.dataset.labelCount);
-    if (!(count > 1)) continue;
-    const next = ((labelIndex.get(node.dataset.date) || 0) + 1) % count;
-    labelIndex.set(node.dataset.date, next);
-    node.querySelector('.day-label-strip')?.style.setProperty('--label-index', String(next));
-  }
-}
-function syncLabelTimer() {
-  if (!labelTimer) labelTimer = setInterval(advanceLabels, 3000);
 }
 
 /* ---------- Shared entry presentation ---------- */
@@ -922,7 +1205,7 @@ function closeWeekEntryDetails() {
 
 function showWeekEntryDetails(entries) {
   const panel = $('week-entry-details');
-  $('week-agenda-details').open = false;
+  trayGo('peek');
   panel.dataset.selectedDate = state.selectedDate;
   panel.dataset.version = String(entryVersion);
   $('week-entry-date').textContent = dateHeading(entries[0].date);
@@ -1035,7 +1318,7 @@ function renderDayPanel() {
   $('day-tasks').replaceChildren(...sortPlannedTasks(planned).map(task => taskCard(task, { planDate: date })));
   $('day-tasks-empty').hidden = planned.length > 0;
   if (state.calendarView === 'week') {
-    $('week-agenda-summary').textContent = formatDateShort(date) + ' · ' + planned.length + ' 项';
+    renderWeekTray();
     return;
   }
   const entries = dayEntries(date);
@@ -1048,6 +1331,73 @@ function renderDayPanel() {
   paintDayViewHeader();
   renderedAgendaVersion = entryVersion;
   renderedAgendaDate = date;
+}
+
+function trayTaskRow(task) {
+  const row = el('div', `tray-row${task.completed ? ' is-done' : ''}${task.important ? ' important' : ''}`);
+  row.dataset.id = task.id;
+  const check = button('task-check', `${task.completed ? '恢复任务' : '完成任务'}：${task.title}`, task.completed ? 'check' : 'circle');
+  check.setAttribute('aria-pressed', String(task.completed));
+  check.addEventListener('click', () => toggleTask(task));
+  const body = el('button', 'tray-row-body');
+  body.type = 'button';
+  body.setAttribute('aria-label', `编辑任务：${task.title}`);
+  const title = el('span', 'tray-title', task.title);
+  if (task.important) {
+    const mark = el('span', 'important-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    title.prepend(mark);
+  }
+  body.append(title);
+  if (task.plannedStartTime) {
+    const chip = el('span', 'tray-chip', `${task.plannedStartTime}–${task.plannedEndTime}`);
+    if (!task.completed) {
+      const start = timeMinutes(task.plannedStartTime);
+      const end = timeMinutes(task.plannedEndTime || task.plannedStartTime);
+      const current = currentMinutes();
+      if (start != null && end != null && current >= start && current <= end) row.classList.add('is-ongoing');
+    }
+    body.append(chip);
+  }
+  const metaBits = [];
+  if (task.dueDate && !task.completed) metaBits.push(`截止 ${selectors.formatTaskDate(task.dueDate, todayStr)}`);
+  if (task.completed && task.completedAt) metaBits.push(`完成 ${selectors.completedTimeLabel(task.completedAt, todayStr)}`);
+  if (metaBits.length) body.append(el('span', 'tray-meta', metaBits.join(' · ')));
+  body.addEventListener('click', () => openEditor('tasks', task));
+  row.append(check, body);
+  return row;
+}
+
+function renderWeekTray() {
+  if (!documents) return;
+  const date = state.selectedDate;
+  const planned = sortPlannedTasks(documents.tasks.tasks.filter(task => task.plannedDate === date));
+  const pending = planned.filter(task => !task.completed);
+  const done = planned.filter(task => task.completed);
+  trayPendingCount = pending.length;
+  $('week-tray-title').textContent = dateHeading(date);
+  $('week-tray-count').textContent = planned.length ? `待办 ${pending.length} / 共 ${planned.length}` : '暂无计划任务';
+  $('week-tray-progress-fill').style.width = planned.length ? `${Math.round(done.length / planned.length * 100)}%` : '0%';
+  const list = $('week-tray-list');
+  const scroll = list.scrollTop;
+  const rows = $('week-tray-rows');
+  rows.replaceChildren(...pending.map(task => trayTaskRow(task)));
+  if (done.length) {
+    const toggle = el('button', 'week-tray-done-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(trayDoneExpanded));
+    toggle.append(iconSpan('chevronDown', 'chevron'), el('span', '', `已完成 ${done.length}`));
+    toggle.addEventListener('click', () => { trayDoneExpanded = !trayDoneExpanded; renderWeekTray(); });
+    rows.append(toggle);
+    if (trayDoneExpanded) {
+      const box = el('div', 'week-tray-done-rows');
+      box.append(...done.map(task => trayTaskRow(task)));
+      rows.append(box);
+    }
+  }
+  $('week-tray-empty').hidden = planned.length > 0;
+  list.scrollTop = scroll;
+  maybeRunTrayGuide();
 }
 
 /* ---------- Day timeline and week view ---------- */
@@ -1436,7 +1786,7 @@ function renderWeekTimeline(week, autoPosition = false) {
     const label = el('span', 'week-lunar', labels[0]?.text || '');
     label.title = labels.map(item => item.text).join('、');
     group.append(label);
-    if (rest || makeup) group.append(el('span', 'week-rest-badge', makeup ? '班' : '休'));
+    if (makeup) group.append(el('span', 'week-rest-badge', '班'));
     head.append(el('span', 'week-weekday', WEEKDAYS_SHORT[index]), group);
     header.append(head);
   }
@@ -1514,7 +1864,7 @@ function renderWeekTimeline(week, autoPosition = false) {
 function yearPalette() {
   const style = getComputedStyle(document.documentElement);
   return {
-    from: cssColor(style.getPropertyValue('--surface')) || undefined,
+    from: cssColor(style.getPropertyValue('--canvas')) || undefined,
     to: cssColor(style.getPropertyValue('--heat')) || undefined,
     text: cssColor(style.getPropertyValue('--text')) || undefined,
     inverse: cssColor(style.getPropertyValue('--year-inverse')) || undefined,
@@ -1576,11 +1926,12 @@ function selectYearDate(date) {
   state.monthDate = date;
   renderCalendar();
 }
-function openMonthFromYear(key) {
+function openDayFromYear(key) {
   if (!/^\d{4}-\d{2}$/.test(key)) return;
   const day = Math.min(Number(state.selectedDate.slice(8)) || 1, new Date(Number(key.slice(0, 4)), Number(key.slice(5, 7)), 0).getDate());
-  state.monthDate = `${key}-${pad2(day)}`;
-  switchCalendarView('month');
+  state.selectedDate = `${key}-${pad2(day)}`;
+  state.monthDate = state.selectedDate;
+  switchCalendarView('day');
 }
 
 /* ---------- Calendar page ---------- */
@@ -1598,14 +1949,12 @@ function renderCalendar() {
   $('calendar-page').classList.toggle('week-mode', view === 'week');
   $('calendar-page').classList.toggle('year-mode', view === 'year');
   $('mobile-day-view').hidden = !mobileDay;
-  $('month-view').hidden = view !== 'month';
   if (view !== 'day' || mobileDay) $('day-timeline-panel').hidden = true;
   else $('day-timeline-panel').hidden = false;
   $('week-panel').hidden = view !== 'week';
   $('year-panel').hidden = view !== 'year';
   paintCalendarHeading();
-  if (view === 'month') renderMonth();
-  else if (view === 'day') {
+  if (view === 'day') {
     if (mobileDay) {
       renderDayPanel();
       dayCalendar?.update();
@@ -1622,15 +1971,20 @@ function renderCalendar() {
 
 /* ---------- Tasks page ---------- */
 
-function populateTaskControls() {
-  const sort = $('task-sort');
-  if (sort && !sort.options.length) {
-    sort.append(...selectors.SORTS.map(([value, label]) => new Option(label, value)));
-  }
-  if (sort) sort.value = state.taskSort;
+function taskDueChip(item) {
+  const due = selectors.dueLabel(item, todayStr);
+  if (due.days === null) return null;
+  let label;
+  let tone = '';
+  if (due.days < 0) { label = `逾期 ${-due.days} 天`; tone = ' is-overdue'; }
+  else if (due.days === 0) { label = '今天'; tone = ' is-today'; }
+  else if (due.days === 1) label = '明天';
+  else if (due.days <= 6) label = `周${'日一二三四五六'[new Date(`${item.dueDate}T12:00:00`).getDay()]}`;
+  else label = selectors.formatTaskDate(item.dueDate, todayStr);
+  return el('span', `task-due-chip${tone}`, label);
 }
 function taskCard(item, options = {}) {
-  const card = el('article', `task-card${item.completed ? ' completed' : ''}${options.recent ? ' recent-row' : ''}`);
+  const card = el('article', `task-card${item.completed ? ' completed' : ''}${options.recent ? ' recent-row' : ''}${options.timeColumn ? ' has-time' : ''}`);
   card.dataset.id = item.id;
   const check = button('task-check', `${item.completed ? '恢复任务' : '完成任务'}：${item.title}`, item.completed ? 'check' : 'circle');
   check.setAttribute('aria-pressed', String(item.completed));
@@ -1642,32 +1996,22 @@ function taskCard(item, options = {}) {
   const body = el('button', 'record-body');
   body.type = 'button';
   body.setAttribute('aria-label', `编辑任务：${item.title}`);
-  body.append(el('span', 'record-title', item.title));
-  const meta = el('span', 'record-meta');
-  if (item.dueDate && !item.completed && options.dueGroup !== 'today') {
-    const due = selectors.dueLabel(item, todayStr);
-    const dueLine = el('span', 'task-due-line');
-    const dateLabel = selectors.formatTaskDate(item.dueDate, todayStr);
-    dueLine.append(`截止 ${dateLabel}`);
-    if (due.text !== '—' && !['今天', '明天'].includes(dateLabel)) {
-      const remaining = el('span', due.className || '', ` · ${due.text}`);
-      dueLine.append(remaining);
-    }
-    meta.append(dueLine);
-  }
-  if (item.plannedDate && !item.completed && (item.plannedDate !== options.planDate || item.plannedStartTime)) {
-    const planned = el('span', 'task-plan-line');
-    const range = item.plannedStartTime ? `${item.plannedStartTime}–${item.plannedEndTime}` : '';
-    const plannedLabel = item.plannedDate === todayStr ? '今天' : selectors.formatTaskDate(item.plannedDate, todayStr);
-    const text = item.plannedDate === options.planDate ? range
-      : `计划 ${plannedLabel}${range ? ` ${range}` : ''}`;
-    planned.append(el('span', '', text));
-    meta.append(planned);
+  const dot = el('span', 'task-cat-dot');
+  dot.style.backgroundColor = taskCategory(item.categoryId)?.color || 'var(--line)';
+  body.append(dot, el('span', 'record-title', item.title));
+  const metaBits = [];
+  if (!item.completed && item.plannedStartTime && options.planDate && !options.timeColumn) {
+    metaBits.push(el('span', '', `${item.plannedStartTime}–${item.plannedEndTime || ''}`));
   }
   if (item.completed && item.completedAt) {
-    meta.append(el('span', '', `完成 ${selectors.completedTimeLabel(item.completedAt, todayStr)}`));
+    metaBits.push(el('span', '', `完成 ${selectors.completedTimeLabel(item.completedAt, todayStr)}`));
   }
-  if (meta.childNodes.length) {
+  if (metaBits.length) {
+    const meta = el('span', 'record-meta');
+    metaBits.forEach((node, index) => {
+      if (index) meta.append(el('span', 'meta-sep', '·'));
+      meta.append(node);
+    });
     body.append(meta);
     card.classList.add('has-meta');
   }
@@ -1676,9 +2020,22 @@ function taskCard(item, options = {}) {
   const star = button('task-star', `重要任务：${item.title}`, item.important ? 'starFilled' : 'star');
   star.setAttribute('aria-pressed', String(item.important));
   star.addEventListener('click', () => performMutation('tasks', { type: 'star', id: item.id }));
-  card.append(check, main);
+  card.append(check);
+  if (options.timeColumn) {
+    const time = el('span', 'event-time');
+    if (item.plannedStartTime) {
+      time.append(document.createTextNode(item.plannedStartTime));
+      if (item.plannedEndTime) time.append(el('small', '', item.plannedEndTime));
+    }
+    card.append(time);
+  }
+  card.append(main);
+  if (item.dueDate && !item.completed && options.dueGroup !== 'today') {
+    const chip = taskDueChip(item);
+    if (chip) card.append(chip);
+  }
   if (options.planAction) {
-    const action = button('task-action', `${options.planAction === 'assign' ? '安排到选中日期' : '移回待安排'}：${item.title}`, options.planAction === 'assign' ? 'plus' : 'unschedule');
+    const action = button('task-action', `安排到选中日期：${item.title}`, 'plus');
     action.dataset.planAction = options.planAction;
     action.addEventListener('click', () => handlePlanTaskAction(item, options.planAction));
     card.append(action);
@@ -1700,9 +2057,14 @@ function groupToggle(key, expanded, onToggle) {
   node.addEventListener('click', onToggle);
   return node;
 }
+function syncTaskFilterBadge() {
+  const active = Boolean(state.taskSearch) || state.taskCategory !== null || state.taskSort !== 'due';
+  $('task-filter-more').classList.toggle('is-active', active);
+}
 function renderTasks() {
   if (!documents) return;
   syncPageHeader();
+  syncTaskFilterBadge();
   const tasks = documents.tasks.tasks;
   const counts = selectors.viewCounts(tasks, { categoryFilter: state.taskCategory, search: state.taskSearch, baseDate: todayStr });
   for (const node of document.querySelectorAll('#task-filters [data-filter]')) {
@@ -1733,13 +2095,20 @@ function renderTasks() {
   }
   for (const node of categoryButtons) node.addEventListener('click', () => {
     state.taskCategory = node.dataset.category === '__all' ? null : node.dataset.category;
-    $('task-category-menu').open = false;
     renderTasks();
   });
   categoryRow.replaceChildren(...categoryButtons);
-  $('task-category-label').textContent = state.taskCategory === null ? '全部分类' : taskCategory(state.taskCategory).name;
-  $('task-sort').value = state.taskSort;
-  $('task-sort').disabled = state.taskView === 'completed';
+  const sortButtons = selectors.SORTS.map(([value, label]) => {
+    const node = el('button', 'chip');
+    node.type = 'button';
+    node.dataset.sort = value;
+    node.disabled = state.taskView === 'completed';
+    node.setAttribute('aria-pressed', String(state.taskSort === value));
+    node.append(document.createTextNode(label));
+    node.addEventListener('click', () => { state.taskSort = value; renderTasks(); });
+    return node;
+  });
+  $('task-sort-filters').replaceChildren(...sortButtons);
   const pending = tasks.filter(task => !task.completed).length;
   const completed = tasks.filter(task => task.completed).length;
   $('task-summary').textContent = `${pending} 项待办 · ${completed} 项已完成`;
@@ -1812,14 +2181,49 @@ function selectPlanDate(date) {
   state.monthDate = date;
   renderPlan();
 }
+/* ---------- Mobile plan day layout ---------- */
+
+function wantsMobilePlanDayLayout() {
+  return state.planView === 'day' && window.matchMedia('(max-width: 839.98px)').matches;
+}
+function isMobilePlanDayPageActive() { return wantsMobilePlanDayLayout() && state.page === 'plan'; }
+function syncPlanDayHeight() {
+  if (!isMobilePlanDayPageActive() || document.querySelector('dialog[open]')) return;
+  const page = $('plan-page');
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop || 0;
+  const bottom = top + (viewport?.height || window.innerHeight);
+  const navTop = document.querySelector('.bottom-nav').getBoundingClientRect().top;
+  const visible = Math.max(0, Math.min(bottom, navTop) - Math.max(top, page.getBoundingClientRect().top));
+  const available = Math.max(0, visible - Math.min(8, Math.max(0, visible - 44)));
+  page.style.setProperty('--plan-view-height', `${available}px`);
+}
+function syncPlanDayLayout() {
+  const wanted = wantsMobilePlanDayLayout();
+  $('plan-page').classList.toggle('mobile-plan-day', wanted);
+  const active = wanted && state.page === 'plan';
+  document.documentElement.classList.toggle('plan-day-compact', active);
+  document.body.classList.toggle('plan-day-compact', active);
+  if (active && window.scrollY !== 0) window.scrollTo(0, 0);
+  syncPlanDayHeight();
+  return wanted;
+}
+
 function renderPlan() {
-  $('plan-overview').hidden = state.planView === 'day';
-  $('plan-day-timeline').hidden = state.planView !== 'day';
-  for (const node of document.querySelectorAll('[data-plan-view]')) node.setAttribute('aria-pressed', String(node.dataset.planView === state.planView));
-  const week = dates.weekDays(state.selectedDate);
-  let title = dateHeading(state.selectedDate);
-  if (state.planView === 'week') title = `${formatDateShort(week[0])} – ${formatDateShort(week[6])}`;
-  if (state.planView === 'month') title = `${state.monthDate.slice(0, 4)}年${Number(state.monthDate.slice(5, 7))}月`;
+  const mobileDay = syncPlanDayLayout();
+  $('plan-overview').hidden = state.planView === 'day' || mobileDay;
+  $('plan-day-timeline').hidden = state.planView !== 'day' || mobileDay;
+  for (const node of document.querySelectorAll('[data-plan-view]')) {
+    const active = node.dataset.planView === state.planView;
+    node.setAttribute('aria-pressed', String(active));
+    if (node.getAttribute('role') === 'menuitemradio') node.setAttribute('aria-checked', String(active));
+  }
+  paintPlanViewMenu();
+  // The heading carries the period only; the list card head owns the exact date.
+  const period = state.planView === 'month' ? state.monthDate : state.selectedDate;
+  const title = state.planView === 'month'
+    ? `${period.slice(0, 4)}年${Number(period.slice(5, 7))}月`
+    : `${Number(period.slice(5, 7))}月`;
   const unplanned = documents.tasks.tasks.filter(task => !task.completed && !task.plannedDate).length;
   $('plan-title').textContent = title;
   $('plan-subtitle').textContent = `${documents.tasks.tasks.filter(task => !task.completed).length} 项待办 · ${unplanned} 项待安排`;
@@ -1828,8 +2232,10 @@ function renderPlan() {
   $('plan-next').disabled = !planStep(1);
   $('plan-previous').setAttribute('aria-label', state.planView === 'month' ? '上个月' : state.planView === 'week' ? '上一周' : '前一天');
   $('plan-next').setAttribute('aria-label', state.planView === 'month' ? '下个月' : state.planView === 'week' ? '下一周' : '后一天');
-  if (state.planView === 'day') renderTimeline($('plan-timeline'), state.selectedDate);
-  else renderPlanOverview();
+  if (!mobileDay) {
+    if (state.planView === 'day') renderTimeline($('plan-timeline'), state.selectedDate);
+    else renderPlanOverview();
+  }
   renderPlanSidePanel();
 }
 function renderPlanSidePanel() {
@@ -1839,13 +2245,14 @@ function renderPlanSidePanel() {
     .sort((a, b) => selectors.compareTasks(a, b, 'due'));
   $('plan-day-title').textContent = `${weekday(date, true)} · ${formatDateShort(date)}`;
   $('plan-day-count').textContent = `${dayTasks.filter(task => task.completed).length}/${dayTasks.length} 项 · ${dayTasks.length ? Math.round(dayTasks.filter(task => task.completed).length / dayTasks.length * 100) : 0}%`;
-  $('plan-day-list').replaceChildren(...dayTasks.map(task => taskCard(task, { planAction: 'unplan', planDate: date })));
+  $('plan-day-list').replaceChildren(...dayTasks.map(task => taskCard(task, { timeColumn: true, planDate: date })));
   $('plan-day-empty').hidden = dayTasks.length > 0;
   $('plan-pool-count').textContent = String(unplanned.length);
   $('toggle-plan-pool').setAttribute('aria-expanded', String(state.poolExpanded));
   $('plan-pool-content').hidden = !state.poolExpanded;
-  for (const node of $('toggle-plan-pool').querySelectorAll('svg')) node.remove();
-  $('toggle-plan-pool').prepend(iconSpan('chevronDown'));
+  const poolLabel = $('toggle-plan-pool').querySelector('.section-toggle-label');
+  for (const node of poolLabel.querySelectorAll('svg')) node.remove();
+  poolLabel.prepend(iconSpan('chevronDown'));
   $('plan-pool-list').replaceChildren(...unplanned.map(task => taskCard(task, { planAction: 'assign', pool: true, planDate: date })));
   $('plan-pool-empty').hidden = unplanned.length > 0;
   $('add-plan-day-task').disabled = false;
@@ -1867,28 +2274,27 @@ function renderPlanOverview() {
     const week = dates.weekDays(state.selectedDate);
     const grid = el('div', 'plan-week-grid');
     grid.setAttribute('aria-label', '周计划');
-    week.forEach((date, index) => {
+    for (const date of week) {
+      const dayTasks = byDate.get(date) || [];
+      const done = dayTasks.filter(task => task.completed).length;
       const day = el('section', `plan-week-day${date === state.selectedDate ? ' is-selected' : ''}${date === todayStr ? ' is-today' : ''}`);
       day.dataset.planDrop = date;
       const heading = el('button', 'plan-week-heading');
       heading.type = 'button';
       heading.dataset.planSelect = date;
       heading.setAttribute('aria-pressed', String(date === state.selectedDate));
-      heading.setAttribute('aria-label', `${weekday(date)}，${(byDate.get(date) || []).length} 项计划`);
-      heading.append(el('span', 'plan-week-weekday', `周${WEEKDAYS_SHORT[index]}`), el('span', 'plan-week-date', String(Number(date.slice(8)))), el('span', 'plan-date-count', (byDate.get(date) || []).length ? `${(byDate.get(date) || []).filter(task => task.completed).length}/${(byDate.get(date) || []).length}` : ''));
+      const lunarLabel = lunarText(date);
+      heading.setAttribute('aria-label', `${date} ${weekday(date, true)}${lunarLabel ? `，${lunarLabel}` : ''}，${dayTasks.length} 项计划，${done} 项已完成`);
+      heading.append(el('span', 'plan-week-weekday', weekday(date)), el('span', 'plan-week-date', String(Number(date.slice(8)))));
+      if (dayTasks.length) heading.append(el('span', 'plan-date-count', `${done}/${dayTasks.length}`));
       day.append(heading);
       const list = el('div', 'plan-week-tasks');
-      const dayTasks = byDate.get(date) || [];
-      for (const task of dayTasks.slice(0, 6)) list.append(planPreview(task, date));
-      if (!dayTasks.length) list.append(el('span', 'plan-week-empty', '无计划'));
+      for (const task of dayTasks.slice(0, 3)) list.append(planPreview(task, date));
+      if (dayTasks.length > 3) list.append(el('span', 'plan-week-more', `+${dayTasks.length - 3}`));
       day.append(list);
       grid.append(day);
-    });
+    }
     container.replaceChildren(grid);
-    requestAnimationFrame(() => {
-      const selected = grid.querySelector('.plan-week-day.is-selected');
-      if (selected) grid.scrollLeft = Math.max(0, selected.offsetLeft - (grid.clientWidth - selected.offsetWidth) / 2);
-    });
     return;
   }
   const [year, month] = state.monthDate.split('-').map(Number);
@@ -1903,15 +2309,18 @@ function renderPlanOverview() {
   const grid = el('div', 'plan-month-grid');
   grid.setAttribute('aria-label', '月计划');
   for (const cell of trimmed) {
+    const dayTasks = byDate.get(cell.date) || [];
+    const done = dayTasks.filter(task => task.completed).length;
     const node = el('button', `plan-month-day${cell.inMonth ? '' : ' outside'}${cell.date === state.selectedDate ? ' is-selected' : ''}${cell.date === todayStr ? ' is-today' : ''}`);
     node.type = 'button';
     node.dataset.planSelect = cell.date;
     node.disabled = cell.disabled;
     node.setAttribute('aria-pressed', String(cell.date === state.selectedDate));
-    const dayTasks = byDate.get(cell.date) || [];
-    node.setAttribute('aria-label', `${cell.date} ${weekday(cell.date, true)}，${dayTasks.length} 项计划，${dayTasks.filter(task => task.completed).length} 项已完成`);
+    const lunarLabel = lunarText(cell.date);
+    node.setAttribute('aria-label', `${cell.date} ${weekday(cell.date, true)}${lunarLabel ? `，${lunarLabel}` : ''}，${dayTasks.length} 项计划，${done} 项已完成`);
     const head = el('span', 'plan-month-heading');
-    head.append(el('span', 'plan-month-number', String(cell.day)), el('span', 'plan-date-count', dayTasks.length ? `${dayTasks.filter(task => task.completed).length}/${dayTasks.length}` : ''));
+    head.append(el('span', 'plan-month-number', String(cell.day)), el('span', 'plan-month-lunar', lunarLabel));
+    if (dayTasks.length) head.append(el('span', 'plan-date-count', `${done}/${dayTasks.length}`));
     node.append(head);
     for (const task of dayTasks.slice(0, 2)) {
       const preview = el('span', `plan-month-task${task.completed ? ' is-completed' : ''}`);
@@ -1926,13 +2335,9 @@ function renderPlanOverview() {
   container.replaceChildren(wrapper);
 }
 async function handlePlanTaskAction(task, action) {
-  if (busy) return;
-  if (action === 'assign') {
-    if (task.plannedDate === state.selectedDate) { notify('已安排在所选日期'); return; }
-    if (await performMutation('tasks', { type: 'schedule', id: task.id, plannedDate: state.selectedDate })) notify(`已安排到 ${formatDateShort(state.selectedDate)}`);
-  } else if (action === 'unplan') {
-    if (await performMutation('tasks', { type: 'schedule', id: task.id, plannedDate: '' })) notify('已移回待安排');
-  }
+  if (busy || action !== 'assign') return;
+  if (task.plannedDate === state.selectedDate) { notify('已安排在所选日期'); return; }
+  if (await performMutation('tasks', { type: 'schedule', id: task.id, plannedDate: state.selectedDate })) notify(`已安排到 ${formatDateShort(state.selectedDate)}`);
 }
 
 /* ---------- Editor ---------- */
@@ -2805,23 +3210,171 @@ async function exportBackup(full = false) {
   finally { busy = false; exportButton.disabled = false; }
 }
 
+/* ---------- Calendar slide ---------- */
+
+let calSlide = null;
+let calSlideGate = null;
+const CAL_SLIDE_EASE = 'cubic-bezier(.2,.75,.25,1)';
+
+// Mirrors the desktop dragPages feel: the incoming page renders once under a
+// paused view-transition slide, the finger scrubs it, release commits or rolls back.
+// A superseding slide waits for the previous transition to fully clear; starting a
+// view transition while one is still active rejects its ready promise.
+// Callers may pass a custom region plus commit/rollback pair (the day calendar
+// slides only its month grid); the default slides the whole calendar page.
+function beginCalendarSlide(direction, { region = $('calendar-page'), commit, rollback } = {}) {
+  if (calSlide) calSlide.cancel();
+  if (!region || prefersReducedMotion() || typeof document.startViewTransition !== 'function' || region.closest('[hidden]')) return null;
+  if (!commit) {
+    const previous = { selectedDate: state.selectedDate, monthDate: state.monthDate };
+    commit = () => navigatePeriod(direction);
+    rollback = () => {
+      state.selectedDate = previous.selectedDate;
+      state.monthDate = previous.monthDate;
+      state.weekAutoPosition = false;
+      renderCalendar();
+    };
+  }
+  let progress = 0;
+  let decision = null;
+  let done = false;
+  let started = false;
+  let slides = null;
+  let transition = null;
+  let finished = null;
+  let watchdog = 0;
+  const clearWatchdog = () => {
+    if (watchdog) {
+      clearTimeout(watchdog);
+      watchdog = 0;
+    }
+  };
+  // Safety net: a paused/skipped view transition can otherwise freeze the
+  // pseudo-element snapshots mid-slide, leaving a stale seam on screen.
+  const forceEnd = () => {
+    if (done) return;
+    if (transition) {
+      try { transition.skipTransition(); } catch { /* already finished */ }
+    }
+    complete();
+  };
+  const armWatchdog = ms => {
+    clearWatchdog();
+    watchdog = setTimeout(forceEnd, ms);
+  };
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') forceEnd();
+  };
+  const cleanup = () => {
+    if (calSlide === handle) calSlide = null;
+    clearWatchdog();
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    region.classList.remove('cal-vt-region');
+    for (const name of ['--cal-slide-x', '--cal-slide-ease', '--cal-slide-duration']) {
+      document.documentElement.style.removeProperty(name);
+    }
+  };
+  const complete = () => {
+    if (done) return;
+    done = true;
+    if (started && decision !== true) rollback();
+    cleanup();
+  };
+  const apply = () => {
+    if (slides && !done) for (const animation of slides) animation.currentTime = progress * 1000;
+  };
+  const settleAnimations = () => {
+    if (!slides || done || decision === null) return;
+    const destination = decision ? 1 : 0;
+    const distance = Math.abs(destination - progress);
+    const duration = Math.max(140, Math.min(260, 160 + distance * 100));
+    for (const animation of slides) {
+      const incoming = animation.animationName === 'cal-slide-in';
+      const at = value => `translateX(${direction * (incoming ? 1 - value : -value) * 100}%)`;
+      animation.effect.setKeyframes([{ transform: at(progress) }, { transform: at(destination) }]);
+      animation.effect.updateTiming({ duration, easing: CAL_SLIDE_EASE, fill: 'both' });
+      animation.currentTime = 0;
+      animation.play();
+    }
+    armWatchdog(duration + 800);
+  };
+  const start = () => {
+    if (done) return;
+    // Released below the commit threshold before the transition could start:
+    // nothing was rendered, so drop the slide instead of rolling back.
+    if (decision === false) { complete(); return; }
+    started = true;
+    region.classList.add('cal-vt-region');
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.documentElement.style.setProperty('--cal-slide-x', `${direction * 100}%`);
+    document.documentElement.style.setProperty('--cal-slide-ease', 'linear');
+    document.documentElement.style.setProperty('--cal-slide-duration', '1000ms');
+    transition = document.startViewTransition(() => commit());
+    finished = transition.finished;
+    calSlideGate = finished;
+    transition.ready.catch(() => {});
+    transition.updateCallbackDone.catch(() => {});
+    finished.then(complete, complete);
+    transition.ready.then(() => {
+      if (done) return;
+      slides = document.getAnimations().filter(animation =>
+        animation.animationName === 'cal-slide-in' || animation.animationName === 'cal-slide-out');
+      for (const animation of slides) animation.pause();
+      apply();
+      settleAnimations();
+      if (decision === null) armWatchdog(5000);
+    }, () => { if (!done) complete(); });
+  };
+  const handle = {
+    direction,
+    move(value) {
+      if (decision === null) {
+        progress = Math.max(0, Math.min(0.999, value));
+        apply();
+      }
+    },
+    settle(value) {
+      if (done || decision !== null) return;
+      decision = value;
+      settleAnimations();
+    },
+    cancel() {
+      if (done) return;
+      if (decision === null) decision = false;
+      if (transition) {
+        try { transition.skipTransition(); } catch { /* already finished */ }
+      }
+      // Complete synchronously so a superseding slide re-arms the region cleanly.
+      complete();
+    },
+  };
+  calSlide = handle;
+  if (calSlideGate) calSlideGate.then(start, start);
+  else start();
+  return handle;
+}
+
 /* ---------- Swipe and clock ---------- */
 
 function initializeCalendarSwipe() {
   // The week header browses periods while its time grid scrolls vertically.
   // The day calendar retains its own three-stage gestures.
+  // The week timeline scroll keeps touch-action pan-y, so horizontal pointer
+  // moves reach this gesture; a taken vertical scroll cancels it via pointercancel.
   const surfaces = [
-    { element: $('month-view'), view: 'month' },
-    { element: $('year-view'), view: 'year' },
-    { element: document.querySelector('.app-header'), heading: true },
-    { element: document.querySelector('.calendar-heading'), heading: true },
+    // While a slide transition runs, the region's live subtree drops out of
+    // hit testing, so the month/week/year gestures hang off the stable
+    // #content and .app-header ancestors to stay reachable for consecutive swipes.
+    { element: $('content') },
+    { element: document.querySelector('.app-header') },
   ];
-  for (const { element, view, heading } of surfaces) {
+  for (const { element } of surfaces) {
     let gesture = null;
     let suppressClick = false;
-    const reset = () => {
+    const reset = (keepHandle = false) => {
       const previous = gesture;
       gesture = null;
+      if (previous?.handle && !keepHandle) previous.handle.cancel();
       if (previous && element.hasPointerCapture(previous.id)) element.releasePointerCapture(previous.id);
     };
     element.addEventListener('pointerdown', event => {
@@ -2829,8 +3382,9 @@ function initializeCalendarSwipe() {
       suppressClick = false;
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       if (!documents || busy || state.page !== 'calendar' || document.querySelector('dialog[open]')) return;
-      if (view && state.calendarView !== view) return;
-      if (heading && (isMobileDayPageActive() || event.target.closest('button, input, select, textarea, a, [role="menu"]'))) return;
+      // The mobile day view owns its gestures inside the day calendar.
+      if (isMobileDayPageActive()) return;
+      if (event.target.closest('.app-header button, .app-header input, .week-tray, dialog, [role="menu"]')) return;
       gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, view: state.calendarView, axis: null };
     });
     element.addEventListener('pointermove', event => {
@@ -2842,19 +3396,26 @@ function initializeCalendarSwipe() {
           gesture.axis = 'x';
           suppressClick = true;
           try { element.setPointerCapture(event.pointerId); } catch { /* Synthetic/cancelled pointers have no capture. */ }
+          gesture.handle = beginCalendarSlide(dx < 0 ? 1 : -1);
         }
       }
-      if (gesture.axis === 'x') event.preventDefault();
+      if (gesture.axis === 'x') {
+        event.preventDefault();
+        if (gesture.handle) {
+          const eff = (gesture.x - event.clientX) * gesture.handle.direction;
+          gesture.handle.move(eff / Math.max(240, element.clientWidth));
+        }
+      }
     });
     element.addEventListener('pointerup', event => {
       if (!gesture || event.pointerId !== gesture.id) return;
       const current = gesture;
       const dx = event.clientX - current.x, dy = event.clientY - current.y;
-      reset();
-      if (current.axis === 'x' && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.35
-          && state.page === 'calendar' && state.calendarView === current.view && !busy) {
-        navigatePeriod(dx < 0 ? 1 : -1);
-      }
+      reset(true);
+      const committed = current.axis === 'x' && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.35
+          && state.page === 'calendar' && state.calendarView === current.view && !busy;
+      if (current.handle) current.handle.settle(committed);
+      else if (committed) navigatePeriod(dx < 0 ? 1 : -1);
     });
     element.addEventListener('pointercancel', reset);
     element.addEventListener('lostpointercapture', event => {
@@ -2879,6 +3440,94 @@ function initializeCalendarSwipe() {
     event.preventDefault();
     navigatePeriod(event.key === 'PageDown' ? 1 : -1);
   });
+}
+function beginPlanSlide(direction) {
+  const previous = { selectedDate: state.selectedDate, monthDate: state.monthDate };
+  return beginCalendarSlide(direction, {
+    region: $('plan-page'),
+    commit: () => navigatePlan(direction),
+    rollback: () => {
+      state.selectedDate = previous.selectedDate;
+      state.monthDate = previous.monthDate;
+      renderPlan();
+    },
+  });
+}
+function initializePlanSwipe() {
+  // Mirrors the calendar gesture: horizontal drags turn the period, vertical
+  // page scrolling keeps working and cancels the drag through pointercancel.
+  const scrollsSideways = target => {
+    for (let node = target; node && node !== document.body; node = node.parentElement) {
+      if (node.scrollWidth <= node.clientWidth + 1) continue;
+      const overflowX = getComputedStyle(node).overflowX;
+      if (overflowX === 'auto' || overflowX === 'scroll') return true;
+    }
+    return false;
+  };
+  for (const element of [$('plan-overview'), $('plan-side-panel')]) {
+    let gesture = null;
+    let suppressClick = false;
+    const reset = (keepHandle = false) => {
+      const previous = gesture;
+      gesture = null;
+      if (previous?.handle && !keepHandle) previous.handle.cancel();
+      if (previous && element.hasPointerCapture(previous.id)) element.releasePointerCapture(previous.id);
+    };
+    element.addEventListener('pointerdown', event => {
+      if (gesture || event.isPrimary === false) { reset(); return; }
+      suppressClick = false;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (!documents || busy || state.page !== 'plan' || document.querySelector('dialog[open]')) return;
+      if (event.target.closest('dialog, [role="menu"]')) return;
+      // The week overview scrolls sideways through its days and keeps that drag.
+      if (scrollsSideways(event.target)) return;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, view: state.planView, axis: null };
+    });
+    element.addEventListener('pointermove', event => {
+      if (!gesture || event.pointerId !== gesture.id) return;
+      const dx = event.clientX - gesture.x, dy = event.clientY - gesture.y;
+      if (!gesture.axis) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) >= Math.abs(dx)) gesture.axis = 'y';
+        else if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+          gesture.axis = 'x';
+          suppressClick = true;
+          try { element.setPointerCapture(event.pointerId); } catch { /* Synthetic/cancelled pointers have no capture. */ }
+          gesture.handle = beginPlanSlide(dx < 0 ? 1 : -1);
+        }
+      }
+      if (gesture.axis === 'x') {
+        event.preventDefault();
+        if (gesture.handle) {
+          const eff = (gesture.x - event.clientX) * gesture.handle.direction;
+          gesture.handle.move(eff / Math.max(240, element.clientWidth));
+        }
+      }
+    });
+    element.addEventListener('pointerup', event => {
+      if (!gesture || event.pointerId !== gesture.id) return;
+      const current = gesture;
+      const dx = event.clientX - current.x, dy = event.clientY - current.y;
+      reset(true);
+      const committed = current.axis === 'x' && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.35
+          && state.page === 'plan' && state.planView === current.view && !busy;
+      if (current.handle) current.handle.settle(committed);
+      else if (committed) navigatePlan(dx < 0 ? 1 : -1);
+    });
+    element.addEventListener('pointercancel', () => reset());
+    element.addEventListener('lostpointercapture', event => {
+      if (event.target === element) reset();
+    });
+    window.addEventListener('blur', reset);
+    document.addEventListener('pointerdown', event => {
+      if (gesture && event.pointerId !== gesture.id) reset();
+    }, true);
+    element.addEventListener('click', event => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+  }
 }
 function refreshMobileAgendaTimeStates() {
   if (!isMobileDayPageActive() || renderedAgendaVersion !== entryVersion || renderedAgendaDate !== state.selectedDate) return false;
@@ -2919,6 +3568,7 @@ function syncVisualViewport() {
   document.documentElement.style.setProperty('--visual-height', `${Math.round(height)}px`);
   syncDayViewHeight();
   syncWeekViewHeight();
+  syncPlanDayHeight();
   if (isMobileDayPageActive() && dayCalendar) dayCalendar.resize();
 }
 function refreshSystemBars() {
@@ -2930,16 +3580,24 @@ function refreshSystemBars() {
 /* ---------- Event wiring ---------- */
 
 function paintTodayIcon() {
-  const todayButton = $('go-today');
-  if (!todayButton || todayButton.dataset.todayDate === todayStr) return;
-  todayButton.dataset.todayDate = todayStr;
-  todayButton.innerHTML = `<span class="go-today-icon">${icons.todayDate(Number(todayStr.slice(8)))}</span><span class="go-today-text">今天</span>`;
+  const day = Number(todayStr.slice(8));
+  for (const [id, template] of [
+    ['go-today', iconSvg => `<span class="go-today-icon">${iconSvg}</span><span class="go-today-text">今天</span>`],
+    ['go-today-header', iconSvg => iconSvg],
+  ]) {
+    const todayButton = $(id);
+    if (!todayButton || todayButton.dataset.todayDate === todayStr) continue;
+    todayButton.dataset.todayDate = todayStr;
+    todayButton.innerHTML = template(icons.todayDate(day));
+  }
 }
 
 function paintStaticIcons() {
   const iconsByButton = {
     'plan-previous': 'left', 'plan-next': 'right',
     'copy-day': 'copy', 'paste-day': 'paste',
+    'week-tray-add': 'plus', 'add-event': 'plus', 'add-task': 'plus', 'add-plan-day-task': 'plus',
+    'task-filter-more': 'filter', 'close-task-filter': 'close',
     'day-more-button': 'more',
     'app-more-button': 'more', 'settings-back': 'left',
     'close-editor': 'close', 'copy-event': 'copy', 'paste-event': 'paste',
@@ -2952,8 +3610,9 @@ function paintStaticIcons() {
     }
   }
   paintTodayIcon();
-  const chevron = document.querySelector('.view-menu-chevron');
-  if (chevron && !chevron.querySelector('svg')) chevron.innerHTML = icon('chevronDown');
+  for (const chevron of document.querySelectorAll('.view-menu-chevron')) {
+    if (!chevron.querySelector('svg')) chevron.innerHTML = icon('chevronDown');
+  }
 }
 function initializeControls() {
   paintStaticIcons();
@@ -2967,8 +3626,8 @@ function initializeControls() {
     initialLevel: 0,
     onSelectDate: handleDayCalendarSelect,
     onMonthChange: paintDayViewHeader,
+    beginSlide: (direction, spec) => beginCalendarSlide(direction, spec),
   });
-  populateTaskControls();
   for (const node of document.querySelectorAll('[data-page]')) node.addEventListener('click', () => switchPage(node.dataset.page));
   for (const node of document.querySelectorAll('[data-calendar-view]')) node.addEventListener('click', () => switchCalendarView(node.dataset.calendarView));
   $('app-more-button').addEventListener('click', () => {
@@ -2984,6 +3643,7 @@ function initializeControls() {
   $('app-more-menu').addEventListener('keydown', handleAppMenuKeydown);
   $('settings-back').addEventListener('click', () => switchPage(settingsReturnPage));
   $('calendar-view-menu').addEventListener('click', event => { event.stopPropagation(); toggleViewMenu(); });
+  $('plan-view-menu').addEventListener('click', event => { event.stopPropagation(); togglePlanViewMenu(); });
   $('day-more-button').addEventListener('click', event => { event.stopPropagation(); toggleDayMoreMenu(); });
   $('calendar-legend-toggle').addEventListener('click', () => {
     const help = $('calendar-legend-help');
@@ -2992,18 +3652,14 @@ function initializeControls() {
   });
   document.addEventListener('click', event => {
     if (!event.target.closest('.app-more-menu-wrap')) closeAppMoreMenu();
-    if (!event.target.closest('.calendar-view-menu-wrap')) closeViewMenu();
+    if (!event.target.closest('.calendar-view-menu-wrap') || event.target.closest('.plan-view-menu-wrap')) closeViewMenu();
+    if (!event.target.closest('.plan-view-menu-wrap')) closePlanViewMenu();
     if (!event.target.closest('.day-actions')) closeDayMoreMenu();
-    if (!event.target.closest('#task-category-menu')) $('task-category-menu').open = false;
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    if ($('task-category-menu').open) {
-      $('task-category-menu').open = false;
-      $('task-category-label').focus();
-      return;
-    }
     if (!$('calendar-view-menu-list').hidden) { closeViewMenu(); $('calendar-view-menu').focus(); }
+    else if (!$('plan-view-menu-list').hidden) { closePlanViewMenu(); $('plan-view-menu').focus(); }
     else if (!$('app-more-menu').hidden) closeAppMoreMenu({ focus: true });
     else if ($('day-more-menu').classList.contains('is-open')) { closeDayMoreMenu(); $('day-more-button').focus(); }
   });
@@ -3012,24 +3668,24 @@ function initializeControls() {
   }, true);
   setupWeekZoomGestures();
   setupWeekEdgeStretch();
-  for (const node of document.querySelectorAll('[data-plan-view]')) node.addEventListener('click', () => {
-    state.planView = node.dataset.planView;
-    writeStored('calender-plan-view', state.planView);
-    renderPlan();
-  });
+  for (const node of document.querySelectorAll('[data-plan-view]')) node.addEventListener('click', () => switchPlanView(node.dataset.planView));
   for (const node of document.querySelectorAll('#task-filters [data-filter]')) node.addEventListener('click', () => {
     state.taskView = node.dataset.filter;
     renderTasks();
   });
   $('task-search').addEventListener('input', event => { state.taskSearch = event.target.value; renderTasks(); });
-  $('task-sort').addEventListener('change', event => { state.taskSort = event.target.value; renderTasks(); });
+  $('task-filter-more').addEventListener('click', () => $('task-filter-dialog').showModal());
+  $('close-task-filter').addEventListener('click', () => $('task-filter-dialog').close());
   $('recent-toggle').addEventListener('click', () => { state.recentCollapsed = !state.recentCollapsed; renderTasks(); });
   $('go-today').addEventListener('click', () => { goToday(); closeAppMoreMenu({ focus: true }); });
+  $('go-today-header').addEventListener('click', () => goToday());
   $('add-event').addEventListener('click', () => openEditor('events'));
   $('add-day-task').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
   $('add-task').addEventListener('click', () => openEditor('tasks'));
   $('add-plan-task').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
   $('add-plan-day-task').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
+  $('plan-day-empty-add').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
+  $('plan-pool-empty-add').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
   $('plan-previous').addEventListener('click', () => navigatePlan(-1));
   $('plan-next').addEventListener('click', () => navigatePlan(1));
   $('plan-today').addEventListener('click', () => { state.selectedDate = todayStr; state.monthDate = todayStr; renderPlan(); });
@@ -3047,9 +3703,41 @@ function initializeControls() {
   });
   $('week-timeline-scroll').addEventListener('scroll', saveWeekScroll, { passive: true });
   $('week-entry-close').addEventListener('click', closeWeekEntryDetails);
-  $('week-agenda-details').addEventListener('toggle', event => {
-    if (event.currentTarget.open) closeWeekEntryDetails();
+  $('week-tray-add').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
+  $('week-tray-empty-add').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
+  $('week-tray-detent').addEventListener('click', () => trayGo(trayDetent === 'full' ? 'half' : 'full'));
+  const weekTray = $('week-tray');
+  weekTray.addEventListener('pointerdown', trayPointerDown);
+  weekTray.addEventListener('pointermove', trayPointerMove);
+  weekTray.addEventListener('pointerup', event => trayPointerEnd(event));
+  weekTray.addEventListener('pointercancel', event => trayPointerEnd(event, true));
+  weekTray.addEventListener('keydown', event => {
+    if (event.target.id !== 'week-tray-grab') return;
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    trayGo(trayDetent === 'peek' ? 'half' : 'peek');
   });
+  const bottomNav = document.querySelector('.bottom-nav');
+  bottomNav.addEventListener('pointerdown', navTrayPointerDown);
+  bottomNav.addEventListener('pointermove', navTrayPointerMove);
+  bottomNav.addEventListener('pointerup', navTrayPointerEnd);
+  bottomNav.addEventListener('pointercancel', event => navTrayPointerEnd(event, true));
+  bottomNav.addEventListener('click', event => {
+    if (!navClickSuppress) return;
+    navClickSuppress = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  $('week-tray-toggle').addEventListener('click', () => trayGo(trayDetent === 'peek' ? 'half' : 'peek'));
+  window.addEventListener('popstate', () => {
+    if (trayPopIgnore) { trayPopIgnore = false; return; }
+    if (!trayHistoryGuard) return;
+    trayHistoryGuard = false;
+    trayGo(trayDetent === 'full' ? 'half' : 'peek');
+  });
+  const relayoutTray = () => { if (!$('week-tray').hidden) trayRelayout(); };
+  window.addEventListener('resize', relayoutTray);
+  window.visualViewport?.addEventListener('resize', relayoutTray);
   $('week-panel').addEventListener('click', event => {
     const dateNode = event.target.closest('[data-week-date]');
     if (dateNode) selectCalendarDate(dateNode.dataset.weekDate);
@@ -3060,7 +3748,7 @@ function initializeControls() {
   });
   $('year-view').addEventListener('click', event => {
     const monthNode = event.target.closest('[data-year-month-open]');
-    if (monthNode) { openMonthFromYear(monthNode.dataset.yearMonthOpen); return; }
+    if (monthNode) { openDayFromYear(monthNode.dataset.yearMonthOpen); return; }
     const dayNode = event.target.closest('[data-year-date]');
     if (dayNode) selectYearDate(dayNode.dataset.yearDate);
   });
@@ -3187,10 +3875,10 @@ function initializeControls() {
       else if (state.page !== 'calendar') switchPage('calendar');
       else App.minimizeApp();
     }).catch(error => notify(error.message));
-    App.addListener('appStateChange', ({ isActive }) => { if (isActive) { refreshClock(true); refreshSystemBars(); syncVisualViewport(); } }).catch(() => {});
+    App.addListener('appStateChange', ({ isActive }) => { if (isActive) { refreshClock(true); refreshSystemBars(); syncVisualViewport(); cloudSync.resume(); } }).catch(() => {});
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { refreshClock(true); refreshSystemBars(); syncVisualViewport(); }
+    if (!document.hidden) { refreshClock(true); refreshSystemBars(); syncVisualViewport(); cloudSync.resume(); }
   });
   window.addEventListener('focus', () => refreshClock(true));
   window.addEventListener('resize', () => {
@@ -3203,6 +3891,7 @@ function initializeControls() {
       else syncMobileDayLayout();
     }
     if (state.calendarView === 'week' && state.page === 'calendar') renderCalendar();
+    if (state.page === 'plan') renderPlan();
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncVisualViewport);
@@ -3213,6 +3902,7 @@ function initializeControls() {
     if (!document.querySelector('dialog[open]')) state.scroll[state.page] = window.scrollY;
   }, { passive: true });
   initializeCalendarSwipe();
+  initializePlanSwipe();
 }
 
 /* ---------- Initialize ---------- */
@@ -3226,6 +3916,7 @@ async function initialize() {
     documents = await repository.read();
     rebuildEntries();
     const previewView = restorePreviewView();
+    cloudSync.start();
     applyPageVisibility();
     renderCurrentPage();
     $('content').hidden = false;
@@ -3246,5 +3937,7 @@ async function initialize() {
 
 initializeControls();
 initializeAppearance();
+syncSettings.mount(cloudSync);
+window.addEventListener('online', () => cloudSync.resume());
 syncVisualViewport();
 initialize();

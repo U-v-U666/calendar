@@ -96,6 +96,7 @@ async function build() {
   const { name, productName, version, main, description } = require('../package.json');
   await fs.writeFile(path.join(appDirectory, 'package.json'), JSON.stringify({ name, productName, version, main, description }, null, 2));
   await fs.copyFile(path.join(root, 'README.md'), path.join(target, '使用说明.md'));
+  await fs.copyFile(path.join(root, '坚果云同步配置.md'), path.join(target, '坚果云同步配置.md'));
   console.log(`Built: ${path.join(target, 'Calender.exe')}`);
 }
 build().catch(error => { console.error(error); process.exitCode = 1; });

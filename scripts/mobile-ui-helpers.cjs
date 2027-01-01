@@ -4,9 +4,14 @@ async function openAppMenu(page) {
 
 async function tapAppMenuItem(page, selector) {
   if (selector === '[data-page="settings"]' && await page.locator('#settings-page').isVisible()) return;
+  if (selector === '#go-today' && await page.locator('#go-today-header').isVisible()) {
+    await page.locator('#go-today-header').tap();
+    return;
+  }
   await openAppMenu(page);
   await page.locator(selector).tap();
-  if (selector !== '#calendar-view-menu' && await page.locator('#app-more-menu').isVisible()) {
+  const submenu = selector === '#calendar-view-menu' || selector === '#plan-view-menu';
+  if (!submenu && await page.locator('#app-more-menu').isVisible()) {
     await page.locator('#app-more-button').tap();
   }
 }
@@ -16,13 +21,17 @@ async function selectCalendarView(page, view) {
   await page.locator(`#calendar-view-menu-list [data-calendar-view="${view}"]`).tap();
 }
 
+async function selectPlanView(page, view) {
+  await tapAppMenuItem(page, '#plan-view-menu');
+  await page.locator(`#plan-view-menu-list [data-plan-view="${view}"]`).tap();
+}
+
 async function swipeCalendarPeriod(page, direction) {
   await page.evaluate(direction => {
     const day = document.querySelector('#day-calendar');
-    const month = document.querySelector('#month-view');
     const year = document.querySelector('#year-view');
     const visible = node => node && node.getBoundingClientRect().height > 0;
-    const root = visible(day) ? day : visible(month) ? month : visible(year) ? year : document.querySelector('.app-header');
+    const root = visible(day) ? day : visible(year) ? year : document.querySelector('.app-header');
     const target = root === day ? root.querySelector('.day-cal-week:not([inert]) .day-cell') : root;
     const rect = target.getBoundingClientRect();
     const x = rect.left + rect.width / 2, y = rect.top + Math.min(rect.height / 2, 80);
@@ -35,4 +44,14 @@ async function swipeCalendarPeriod(page, direction) {
   await page.waitForFunction(() => !document.querySelector('#day-calendar').classList.contains('is-moving'));
 }
 
-module.exports = { openAppMenu, tapAppMenuItem, selectCalendarView, swipeCalendarPeriod };
+async function openTaskFilterSheet(page) {
+  if (!(await page.locator('#task-filter-dialog').isVisible())) await page.locator('#task-filter-more').click();
+  // Sheet entrance animation starts at opacity 0; computed-style probes must wait it out.
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#task-filter-dialog')).opacity === '1');
+}
+
+async function closeTaskFilterSheet(page) {
+  if (await page.locator('#task-filter-dialog').isVisible()) await page.locator('#close-task-filter').click();
+}
+
+module.exports = { openAppMenu, tapAppMenuItem, selectCalendarView, selectPlanView, swipeCalendarPeriod, openTaskFilterSheet, closeTaskFilterSheet };

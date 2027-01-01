@@ -5,6 +5,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { startPreview } = require('./preview-mobile.cjs');
 const { buildMobile } = require('./build-mobile.cjs');
+const { openTaskFilterSheet, closeTaskFilterSheet } = require('./mobile-ui-helpers.cjs');
 
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -25,13 +26,15 @@ async function main() {
     await page.goto(preview.url);
     await connected;
     await page.locator('#content').waitFor({ state: 'visible' });
-    await page.locator('#next-month').click();
-    const month = await page.locator('#month-title').innerText();
-    await page.locator('#month-grid .calendar-day:not(.outside)').nth(4).click();
-    const date = await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date');
+    await page.locator('#day-calendar .day-cal-week:not([inert]) .day-cell:not(.is-outside)').nth(1).click();
+    const selectedCell = page.locator('#day-calendar .day-cell.is-selected');
+    await selectedCell.waitFor();
+    const date = await selectedCell.getAttribute('data-date');
     await page.locator('[data-page="tasks"]').click();
     await page.locator('[data-filter="all"]').click();
+    await openTaskFilterSheet(page);
     await page.locator('#task-search').fill('预览保留搜索');
+    await closeTaskFilterSheet(page);
     const navigation = page.waitForEvent('framenavigated', frame => frame === page.mainFrame());
     await fs.appendFile(path.join(fixture, 'mobile', 'src', 'styles.css'), '\n:root { --bg: #123456; }\n');
     await navigation;
@@ -43,7 +46,7 @@ async function main() {
     await page.locator('#record-title').fill('编辑中的内容');
     const built = once(preview.events, 'built');
     const htmlFile = path.join(fixture, 'mobile', 'src', 'index.html');
-    await fs.writeFile(htmlFile, (await fs.readFile(htmlFile, 'utf8')).replace('<h1>任务清单</h1>', '<h1>任务列表</h1>'));
+    await fs.writeFile(htmlFile, (await fs.readFile(htmlFile, 'utf8')).replace('搜索任务…', '搜索任务列表'));
     await built;
     await page.waitForTimeout(250);
     assert.equal(await page.locator('#editor').isVisible(), true);
@@ -54,10 +57,10 @@ async function main() {
     await page.locator('#confirm-discard').click();
     await afterClose;
     await page.locator('#tasks-page').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('#tasks-page h1').innerText(), '任务列表');
+    assert.equal(await page.locator('#task-search').getAttribute('placeholder'), '搜索任务列表');
     await page.locator('[data-page="calendar"]').click();
-    assert.equal(await page.locator('#month-title').innerText(), month);
-    assert.equal(await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date'), date);
+    await page.locator('#day-calendar .day-cell.is-selected').waitFor();
+    assert.equal(await page.locator('#day-calendar .day-cell.is-selected').getAttribute('data-date'), date);
     assert.deepEqual(errors, []);
     await buildMobile({ root: fixture });
     const production = await fs.readFile(path.join(fixture, 'mobile', 'dist', 'app.js'), 'utf8');

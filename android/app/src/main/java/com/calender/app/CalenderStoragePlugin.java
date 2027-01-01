@@ -80,7 +80,7 @@ public class CalenderStoragePlugin extends Plugin {
         long expected = (long) revisionNumber;
         try {
             JSONObject document = new JSONObject(data);
-            if (!"calender-mobile".equals(document.getString("format")) || document.getInt("version") != 1) {
+            if (!"calender-mobile".equals(document.getString("format")) || (document.getInt("version") != 1 && document.getInt("version") != 2)) {
                 call.reject("不支持的数据版本。");
                 return;
             }

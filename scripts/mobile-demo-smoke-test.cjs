@@ -71,6 +71,9 @@ async function readSnapshot(page) {
     }
     await page.screenshot({ path: path.join(out, 'demo-day-occupancy.png') });
 
+    // The occupancy level parks the agenda offscreen, so collapse once before editing a record.
+    await page.locator('.day-cal-handle').tap();
+    await page.waitForTimeout(280);
     await page.getByRole('button', { name: '编辑日程：【演示】项目评审', exact: true }).tap();
     await page.locator('#record-title').fill('【演示】项目评审（已修改）');
     await page.locator('#record-notes').fill('我的编辑应在重复载入后保留');

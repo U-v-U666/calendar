@@ -41,6 +41,7 @@ export function createDayCalendar({
   getVersion = () => 0,
   initialLevel = model.DAY_CALENDAR_LEVEL.WEEK,
   onSelectDate = () => {},
+  beginSlide = null,
   onLayoutChange = () => {},
   onMonthChange = () => {},
   prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -72,6 +73,7 @@ export function createDayCalendar({
   let built = false;
   let titleNode;
   let viewportNode;
+  let clipNode;
   let trackNode;
   let handleNode;
   let statusNode;
@@ -286,6 +288,7 @@ export function createDayCalendar({
     const clip = document.createElement('div');
     clip.className = 'day-cal-clip';
     clip.append(viewport);
+    clipNode = clip;
     const track = document.createElement('div');
     track.className = 'day-cal-track';
     viewport.append(track);
@@ -360,7 +363,7 @@ export function createDayCalendar({
         const allDay = document.createElement('span');
         allDay.className = 'day-cell-allday is-empty';
         allDay.setAttribute('aria-hidden', 'true');
-        top.append(selection, number);
+        top.append(number);
         const lunarInfo = day.disabled ? null : lunar.getLunar(day.date);
         const lunarLine = document.createElement('span');
         lunarLine.className = 'day-cell-lunar';
@@ -378,7 +381,7 @@ export function createDayCalendar({
         markers.append(markerCell);
         const content = document.createElement('span');
         content.className = 'day-cell-content';
-        content.append(top, lunarLine);
+        content.append(selection, top, lunarLine);
         cell.append(content);
         cell._lunarInfo = lunarInfo;
         cell._selection = selection;
@@ -792,6 +795,28 @@ export function createDayCalendar({
     return [LEVEL.WEEK, LEVEL.MONTH_COMPACT, LEVEL.MONTH_OCCUPANCY].map(level => visualForLevel(level));
   }
 
+  // Host-provided view-transition slide for horizontal browsing: the grid clip
+  // is the animated region while this element stays hit-testable, so a new
+  // swipe can start before the previous slide settles.
+  function beginHorizontalSlide(direction) {
+    if (!beginSlide || !clipNode) return null;
+    const prev = {
+      browseMonth: state.browseMonth,
+      selectedDate: getSelectedDate(),
+      scrollTop: viewportNode ? viewportNode.scrollTop : 0,
+    };
+    return beginSlide(direction, {
+      region: clipNode,
+      commit: () => navigateCalendar(direction),
+      rollback: () => {
+        state.browseMonth = prev.browseMonth;
+        if (getSelectedDate() !== prev.selectedDate) onSelectDate(prev.selectedDate);
+        if (state.degraded && viewportNode) viewportNode.scrollTop = prev.scrollTop;
+        update();
+      },
+    });
+  }
+
   function beginDrag(startLevel, { fromVisual = null } = {}) {
     cancelAnimation();
     state.animating = false;
@@ -870,6 +895,7 @@ export function createDayCalendar({
     const visuals = dragContext?.visuals || cachedLevelVisuals();
     const nearest = appliedVisual ? model.nearestVisualLevel(visuals, appliedVisual, state.rowCount) : state.level;
     const activePointer = pointerGesture;
+    if (activePointer?.slide) activePointer.slide.cancel();
     pointerGesture = null;
     touchPull = null;
     removePullMove();
@@ -1037,10 +1063,14 @@ export function createDayCalendar({
         element.setPointerCapture(event.pointerId);
         gesture.captured = true;
       } catch {}
+      if (axis === 'horizontal') gesture.slide = beginHorizontalSlide(dx < 0 ? 1 : -1);
     }
 
     if (gesture.axis === 'horizontal') {
       if (event.cancelable) event.preventDefault();
+      if (gesture.slide) {
+        gesture.slide.move((-dx * gesture.slide.direction) / Math.max(240, element.clientWidth));
+      }
       return;
     }
 
@@ -1069,7 +1099,11 @@ export function createDayCalendar({
     if (gesture.axis === 'horizontal') {
       suppressNextClick();
       const direction = model.resolveHorizontalSwipe({ deltaX: dx, velocityX });
-      if (direction) navigateCalendar(direction);
+      if (gesture.slide) {
+        const commit = direction !== 0 && direction === gesture.slide.direction;
+        gesture.slide.settle(commit);
+        if (!commit && gesture.interrupted) transitionToLevel(gesture.startLevel, { animate: true, fromVisual: gesture.interruptedVisual });
+      } else if (direction) navigateCalendar(direction);
       else if (gesture.interrupted) transitionToLevel(gesture.startLevel, { animate: true, fromVisual: gesture.interruptedVisual });
       return;
     }

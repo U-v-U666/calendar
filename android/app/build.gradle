@@ -48,6 +48,7 @@ dependencies {
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation "androidx.webkit:webkit:$androidxWebkitVersion"
     implementation project(':capacitor-android')
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     testImplementation "junit:junit:$junitVersion"
     testImplementation 'org.robolectric:robolectric:4.18.1'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

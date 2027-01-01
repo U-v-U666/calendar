@@ -138,9 +138,7 @@ async function main() {
     await seedPage(page, data);
     await selectCalendarView(page, 'day');
     await page.waitForTimeout(280);
-    await openAppMenu(page);
-    await page.locator('#go-today').screenshot({ path: path.join(out, 'day-view-today-icon.png') });
-    await page.locator('#app-more-button').tap();
+    await page.locator('#go-today-header').screenshot({ path: path.join(out, 'day-view-today-icon.png') });
 
     // Dynamic row counts use the real mount/navigation path, while monthGrid stays unchanged elsewhere.
     await setLevel(page, 1);

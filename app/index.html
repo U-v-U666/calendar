@@ -9,6 +9,8 @@
   <script src="app-icon.js" defer></script>
   <script src="theme.js" defer></script>
   <script src="desktop-backup.js" defer></script>
+  <script src="sync-settings.js" defer></script>
+  <link rel="stylesheet" href="ui/sync.css">
   <script src="motion.js" defer></script>
   <script src="calendar.js" defer></script>
   <script src="lunar.js" defer></script>
@@ -266,6 +268,7 @@
               <input type="color" id="theme-color" aria-label="自定义主题色" title="自定义主题色">
             </div>
           </section>
+          <section id="cloud-sync-settings" class="settings-section" aria-label="坚果云自动同步"></section>
           <section class="settings-section" aria-labelledby="backup-settings-title">
             <header class="settings-section-head"><h2 id="backup-settings-title">日程与任务备份</h2></header>
             <p>导出日程、任务及各自分类，传到安卓手机后可在“设置 → 从电脑导入”中选择。此备份不包含特殊日和外观设置。</p>

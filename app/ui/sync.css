@@ -1,0 +1,12 @@
+#cloud-sync-settings h2 { margin: 0 0 12px; font-size: 17px; }
+#cloud-sync-settings p { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.cloud-sync-form { display: grid; gap: 12px; max-width: 540px; }
+.cloud-sync-form label { display: grid; gap: 6px; font-size: 13px; }
+.cloud-sync-form input:not([type=checkbox]) { width: 100%; box-sizing: border-box; min-height: 40px; border: 1px solid var(--line, #aab8b0); border-radius: 8px; padding: 8px 10px; background: var(--surface, Canvas); color: inherit; font: inherit; }
+.cloud-sync-form .cloud-sync-enable { display: flex; align-items: center; gap: 9px; }
+.cloud-sync-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+#cloud-sync-settings button { min-height: 40px; padding: 8px 14px; border: 1px solid var(--line, #aab8b0); border-radius: 8px; color: inherit; background: var(--surface, Canvas); cursor: pointer; font: inherit; }
+#cloud-sync-settings button:disabled { opacity: .55; cursor: default; }
+.cloud-sync-conflict { padding: 12px 0; border-top: 1px solid var(--line, #aab8b0); }
+.cloud-sync-conflict summary { cursor: pointer; font-size: 14px; }
+.cloud-sync-conflict > div { padding: 8px; margin-top: 8px; border: 1px solid var(--line, #aab8b0); border-radius: 8px; }

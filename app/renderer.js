@@ -2315,3 +2315,11 @@ load();
 renderCalendar();
 loadEvents();
 loadCountdowns();
+window.CalenderSyncSettings.mount(window.calender);
+window.addEventListener('online', () => window.calender.syncResume());
+window.calender.onSyncData(async () => {
+  await Promise.all([actionQueue, eventActionQueue, countdownActionQueue]);
+  undoStack.length = 0;
+  undo = null;
+  await Promise.all([load(), loadEvents(), loadCountdowns()]);
+});

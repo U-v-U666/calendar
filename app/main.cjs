@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, session, dialog, safeStorage } = require('electron');
 const path = require('node:path');
 const { mkdirSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -9,6 +9,8 @@ const { NjuImporter } = require('./nju-importer.cjs');
 const { createBackup } = require('./core/backup.cjs');
 const { writeJson } = require('./storage.cjs');
 const { observeTouchpad } = require('./touchpad.cjs');
+const { DesktopSyncRepository, desktopSettings } = require('./desktop-sync.cjs');
+const { WebDavSync } = require('./core/webdav-sync.cjs');
 
 const dataDirectory = process.env.CALENDER_DATA_DIR || (app.isPackaged
   ? path.join(path.dirname(process.execPath), 'data')
@@ -19,6 +21,8 @@ app.setName('Calender');
 const store = new TaskStore(dataDirectory);
 const eventStore = new EventStore(dataDirectory);
 const countdownStore = new CountdownStore(dataDirectory);
+const syncRepository = new DesktopSyncRepository(dataDirectory, store, eventStore, countdownStore);
+let cloudSync, syncReady, syncEditing = false;
 const page = path.join(__dirname, 'index.html');
 let mainWindow;
 let njuImporter;
@@ -57,7 +61,8 @@ function createWindow() {
   mainWindow.on('close', event => {
     if (readyToClose) return;
     event.preventDefault();
-    Promise.all([store.queue, eventStore.queue, countdownStore.queue]).finally(() => {
+    cloudSync?.stop();
+    Promise.all([store.queue, eventStore.queue, countdownStore.queue, syncRepository.queue]).finally(() => {
       readyToClose = true;
       mainWindow.close();
     });
@@ -83,10 +88,10 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle('backup:export', async event => {
       trusted(event);
       try {
-        const [tasks, events] = await Promise.all([store.read(), eventStore.read()]);
+        const { tasks: taskDocument, events: eventDocument } = await syncRepository.enqueue(() => syncRepository.snapshot());
         const backup = await createBackup({
-          tasks: { version: 1, tasks, categories: store.categories },
-          events: { version: 1, events, categories: eventStore.categories },
+          tasks: taskDocument,
+          events: eventDocument,
         });
         const result = await dialog.showSaveDialog(mainWindow, {
           title: '导出日程与任务备份',
@@ -95,7 +100,7 @@ if (!app.requestSingleInstanceLock()) {
         });
         if (result.canceled || !result.filePath) return { ok: true, canceled: true };
         const destination = path.resolve(result.filePath).toLowerCase();
-        if ([store.file, eventStore.file, countdownStore.file].some(file => path.resolve(file).toLowerCase() === destination)) {
+        if ([store.file, eventStore.file, countdownStore.file, syncRepository.file, path.join(dataDirectory, 'webdav-settings.json')].some(file => path.resolve(file).toLowerCase() === destination)) {
           throw new Error('请选择数据文件之外的位置保存备份，避免覆盖正在使用的记录。');
         }
         await writeJson(result.filePath, backup, { compact: true });
@@ -104,37 +109,37 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle('tasks:read', async event => {
       trusted(event);
-      try { return { ok: true, tasks: await store.read(), categories: store.categories }; }
+      try { return await syncRepository.enqueue(async () => ({ ok: true, tasks: await store.read(), categories: store.categories })); }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('tasks:mutate', async (event, command) => {
       trusted(event);
-      try { return { ok: true, tasks: await store.mutate(command), categories: store.categories }; }
+      try { return await syncRepository.local(async () => ({ ok: true, tasks: await store.mutate(command), categories: store.categories })); }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('events:read', async event => {
       trusted(event);
-      try { return { ok: true, events: await eventStore.read(), categories: eventStore.categories }; }
+      try { return await syncRepository.enqueue(async () => ({ ok: true, events: await eventStore.read(), categories: eventStore.categories })); }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('events:mutate', async (event, command) => {
       trusted(event);
-      try { return { ok: true, events: await eventStore.mutate(command), categories: eventStore.categories }; }
+      try { return await syncRepository.local(async () => ({ ok: true, events: await eventStore.mutate(command), categories: eventStore.categories })); }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('countdowns:read', async event => {
       trusted(event);
-      try { return { ok: true, items: await countdownStore.read() }; }
+      try { return await syncRepository.enqueue(async () => ({ ok: true, items: await countdownStore.read() })); }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('countdowns:mutate', async (event, command) => {
       trusted(event);
-      try { return { ok: true, items: await countdownStore.mutate(command) }; }
+      try { return await syncRepository.local(async () => ({ ok: true, items: await countdownStore.mutate(command) })); }
       catch (error) { return { ok: false, error: error.message }; }
     });
     const njuHandler = (name, action) => ipcMain.handle(name, async (event, ...args) => {
       trusted(event);
-      try { return { ok: true, ...await action(...args) }; }
+      try { return { ok: true, ...await (['nju:commit', 'nju:undo'].includes(name) ? syncRepository.local(() => action(...args)) : action(...args)) }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     njuHandler('nju:status', () => ({ state: njuImporter.publicState() }));
@@ -143,6 +148,17 @@ if (!app.requestSingleInstanceLock()) {
     njuHandler('nju:commit', token => njuImporter.commit(token));
     njuHandler('nju:undo', token => eventStore.undoCourseImport(token));
     njuHandler('nju:cancel', () => { njuImporter.cancel(); return {}; });
+    const syncHandler = (name, action) => ipcMain.handle(name, async (event, input) => {
+      trusted(event);
+      try { await syncReady; return { ok: true, state: await action(input) }; }
+      catch (error) { return { ok: false, error: error.message }; }
+    });
+    syncHandler('sync:status', () => cloudSync.publicState());
+    syncHandler('sync:configure', input => cloudSync.configure(input));
+    syncHandler('sync:now', () => cloudSync.sync());
+    syncHandler('sync:resolve', input => cloudSync.resolve(input));
+    ipcMain.on('sync:editing', (event, editing) => { trusted(event); syncEditing = editing === true; if (!syncEditing) cloudSync?.changed(); });
+    ipcMain.on('sync:resume', event => { trusted(event); cloudSync?.resume(); });
     ipcMain.on('window:background', (event, color) => {
       trusted(event);
       if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) && !mainWindow.isDestroyed()) {
@@ -170,6 +186,16 @@ if (!app.requestSingleInstanceLock()) {
       if (action === 'close') mainWindow.close();
     });
     createWindow();
+    const settings = desktopSettings(dataDirectory, safeStorage);
+    const sendSync = (channel, value) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, value); };
+    cloudSync = new WebDavSync({ repository: syncRepository, settings, request: request => settings.request(request),
+      canSync: () => !syncEditing,
+      onStatus: state => sendSync('sync:state', state), onData: () => sendSync('sync:data'),
+    });
+    syncRepository.onChange = () => cloudSync.changed();
+    syncReady = syncRepository.enqueue(() => {}).then(() => cloudSync.start());
+    syncReady.catch(() => {});
+    mainWindow.on('focus', () => cloudSync.resume());
   });
   app.on('window-all-closed', () => app.quit());
 }

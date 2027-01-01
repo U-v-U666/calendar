@@ -104,6 +104,18 @@ public class CalenderStoragePluginTest {
         assertEquals(1, read(storage).result.getLong("revision"));
     }
 
+    @Test public void v2SnapshotPreservesSyncMetadataAndRejectsFutureVersions() throws Exception {
+        TestStorage storage = open();
+        String data = new JSObject().put("format", "calender-mobile").put("version", 2)
+            .put("sync", new JSObject().put("deviceId", "test-device")).toString();
+        assertNull(commit(storage, data, 0).error);
+        storage.close();
+        TestStorage reopened = open();
+        assertEquals(data, read(reopened).result.getString("data"));
+        assertNotNull(commit(reopened, data.replace("\"version\":2", "\"version\":99"), 1).error);
+        assertEquals(data, read(reopened).result.getString("data"));
+    }
+
     @Test public void multiMegabyteUnicodeSnapshotsDoNotExceedCursorWindowRows() throws Exception {
         TestStorage storage = open();
         String data = document("字🚀".repeat(600000));

@@ -34,7 +34,9 @@ async function main() {
     page.on('request', request => { if (!request.url().startsWith(url)) external.push(request.url()); });
     await page.goto(url);
     await page.locator('#content').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('.calendar-day').count(), 42);
+    assert.equal(await page.locator('#month-view, #month-grid, [data-calendar-view="month"]').count(), 0, 'the standalone month view is gone');
+    assert.equal(await page.locator('#calendar-view-menu-label').innerText(), '日');
+    assert.ok((await page.locator('#day-calendar .day-cell').count()) % 7 === 0, 'the day calendar renders whole week rows');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await context.setOffline(true);
     await page.locator('#add-event').tap();

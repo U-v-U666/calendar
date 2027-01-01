@@ -245,4 +245,4 @@ class EventStore {
   }
 }
 
-module.exports = { EventStore };
+module.exports = { EventStore, validateEvent };

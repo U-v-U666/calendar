@@ -34,7 +34,9 @@
     "test:mobile:parity": "node scripts/mobile-parity-test.cjs",
     "test:preview": "node scripts/preview-smoke-test.cjs",
     "test:android": "node scripts/build-android.cjs --check",
-    "test:backup": "node scripts/backup-smoke-test.cjs"
+    "test:backup": "node scripts/backup-smoke-test.cjs",
+    "test:sync": "node --test tests/webdav-sync.test.cjs",
+    "test:sync:ui": "node scripts/webdav-sync-smoke-test.cjs"
   },
   "devDependencies": {
     "@capacitor/cli": "9.2.0",

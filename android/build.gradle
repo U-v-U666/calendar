@@ -18,7 +18,12 @@ apply from: "variables.gradle"
 
 allprojects {
     repositories {
-        google()
+        google {
+            content {
+                excludeGroupByRegex 'com\\.squareup\\..*'
+                excludeGroupByRegex 'org\\.jetbrains.*'
+            }
+        }
         mavenCentral()
     }
 }

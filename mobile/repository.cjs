@@ -1,6 +1,7 @@
 const { createWorkingCopy } = require('../app/core/documents.cjs');
 const { MAX_BACKUP_BYTES, FORMAT, normalizeDocuments, createBackup, parseBackupFiles, planImport } = require('../app/core/backup.cjs');
 const { validateItems: validateCountdownItems, applyCommand: applyCountdownCommand } = require('../app/core/countdown-document.cjs');
+const syncModel = require('../app/core/sync-model.cjs');
 
 const SNAPSHOT_FORMAT = 'calender-mobile';
 const SNAPSHOT_VERSION = 2;
@@ -68,7 +69,8 @@ class MobileRepository {
     }
     const normalized = await normalizeDocuments(value);
     const countdowns = validateCountdownsDocument(value.countdowns);
-    this.documents = { ...normalized, countdowns };
+    if (value.sync) syncModel.parse(JSON.stringify(syncModel.wire(value.sync)));
+    this.documents = { ...normalized, countdowns, ...(value.sync ? { sync: value.sync } : {}) };
   }
 
   enqueue(action) {
@@ -77,18 +79,47 @@ class MobileRepository {
     return operation;
   }
 
-  async commit(documents) {
+  async commit(documents, sync = this.documents?.sync) {
     const payload = {
       format: SNAPSHOT_FORMAT, version: SNAPSHOT_VERSION,
       tasks: documents.tasks, events: documents.events,
       countdowns: validateCountdownsDocument(documents.countdowns),
     };
+    if (sync) payload.sync = syncModel.capture(sync, payload);
     const data = JSON.stringify(payload);
     if (new TextEncoder().encode(data).byteLength > MAX_BACKUP_BYTES) throw new Error('手机数据超过 24 MB，请先整理数据。');
     const saved = await this.storage.commit({ data, expectedRevision: this.revision });
     this.revision = saved.revision;
     this.documents = structuredClone(payload);
+    this.onChange?.();
     return structuredClone(this.documents);
+  }
+
+  resetSync() {
+    return this.enqueue(() => this.commit(this.documents, syncModel.seed(this.documents, globalThis.crypto.randomUUID())));
+  }
+
+  mergeSync(remotes) {
+    return this.enqueue(async () => {
+      if (this.canApplySync && !this.canApplySync()) return { deferred: true };
+      const local = this.documents.sync || syncModel.seed(this.documents, globalThis.crypto.randomUUID());
+      const merged = syncModel.merge(syncModel.capture(local, this.documents), remotes);
+      const normalized = { ...await normalizeDocuments(merged.baseline), countdowns: validateCountdownsDocument(merged.baseline.countdowns) };
+      const before = { tasks: this.documents.tasks, events: this.documents.events, countdowns: this.documents.countdowns };
+      const changed = syncModel.stable(before) !== syncModel.stable(normalized);
+      if (!this.documents.sync || syncModel.stable(local) !== syncModel.stable(merged) || changed) await this.commit(normalized, merged);
+      return { replica: structuredClone(this.documents.sync), changed };
+    });
+  }
+
+  resolveSync({ kind, id, vector }) {
+    return this.enqueue(async () => {
+      if (!this.documents.sync) throw new Error('尚未启用同步。');
+      const next = syncModel.resolve(this.documents.sync, kind, id, vector);
+      const normalized = { ...await normalizeDocuments(next.baseline), countdowns: validateCountdownsDocument(next.baseline.countdowns) };
+      await this.commit(normalized, next);
+      return structuredClone(this.documents.sync);
+    });
   }
 
   read() { return this.enqueue(() => structuredClone(this.documents)); }

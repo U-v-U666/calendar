@@ -1,6 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('calender', {
+  syncStatus: () => ipcRenderer.invoke('sync:status'),
+  syncConfigure: input => ipcRenderer.invoke('sync:configure', input),
+  syncNow: () => ipcRenderer.invoke('sync:now'),
+  syncResolve: input => ipcRenderer.invoke('sync:resolve', input),
+  syncEditing: editing => ipcRenderer.send('sync:editing', editing),
+  syncResume: () => ipcRenderer.send('sync:resume'),
+  onSyncState: callback => { const fn = (_event, state) => callback(state); ipcRenderer.on('sync:state', fn); return () => ipcRenderer.removeListener('sync:state', fn); },
+  onSyncData: callback => { const fn = () => callback(); ipcRenderer.on('sync:data', fn); return () => ipcRenderer.removeListener('sync:data', fn); },
   exportBackup: () => ipcRenderer.invoke('backup:export'),
   read: () => ipcRenderer.invoke('tasks:read'),
   mutate: command => ipcRenderer.invoke('tasks:mutate', command),

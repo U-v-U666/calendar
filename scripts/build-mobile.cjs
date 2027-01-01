@@ -31,15 +31,16 @@ async function build({ root = path.resolve(__dirname, '..'), preview = false } =
     legalComments: 'none',
   });
   await fs.copyFile(path.join(root, 'app', 'assets', 'icon.png'), path.join(output, 'icon.png'));
-  const [versionName, html, tokens, styles] = await Promise.all([
+  const [versionName, html, tokens, styles, syncStyles] = await Promise.all([
     readVersionName(root),
     fs.readFile(path.join(root, 'mobile', 'src', 'index.html'), 'utf8'),
     fs.readFile(path.join(root, 'app', 'ui', 'tokens.css'), 'utf8'),
     fs.readFile(path.join(root, 'mobile', 'src', 'styles.css'), 'utf8'),
+    fs.readFile(path.join(__dirname, '..', 'app', 'ui', 'sync.css'), 'utf8'),
   ]);
   await Promise.all([
     fs.writeFile(path.join(output, 'index.html'), html.replaceAll('__ANDROID_VERSION__', versionName)),
-    fs.writeFile(path.join(output, 'styles.css'), `${tokens}\n${styles}`),
+    fs.writeFile(path.join(output, 'styles.css'), `${tokens}\n${styles}\n${syncStyles}`),
   ]);
   console.log(`Built ${preview ? 'preview' : 'offline mobile'} assets: ${output}`);
   return output;

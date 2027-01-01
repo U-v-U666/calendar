@@ -1,5 +1,5 @@
 const { chromium } = require('playwright');
-const { tapAppMenuItem, selectCalendarView, swipeCalendarPeriod } = require('./mobile-ui-helpers.cjs');
+const { tapAppMenuItem, selectCalendarView, selectPlanView, swipeCalendarPeriod, openTaskFilterSheet, closeTaskFilterSheet } = require('./mobile-ui-helpers.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -169,6 +169,17 @@ async function elementContrast(page, selector, pseudo = null) {
   }, { selector, pseudo });
 }
 
+// The day calendar carries the month grid now; only its selected week row is
+// interactive while collapsed, so expand before picking another day.
+async function tapDayCell(page, date) {
+  while (await page.locator('#day-calendar').getAttribute('data-level') === '0') {
+    await page.locator('.day-cal-handle').tap();
+    await page.waitForTimeout(280);
+  }
+  await page.locator(`#day-calendar .day-cell[data-date="${date}"]`).tap();
+  await page.waitForFunction(date => document.querySelector('#day-calendar .day-cell.is-selected')?.dataset.date === date, date);
+}
+
 async function main() {
   const root = path.resolve(__dirname, '..');
   const out = path.join(root, 'test-results');
@@ -189,34 +200,21 @@ async function main() {
     await page.waitForTimeout(250);
     await seedPage(page, data);
 
-    // Month summary, task projection and shared selected date.
-    assert.equal(await page.locator('.calendar-day').count(), 42);
+    // Cold entry lands on the day view: task projection, all-day marker, editor round-trip.
+    assert.equal(await page.locator('#month-view, #month-grid, [data-calendar-view="month"]').count(), 0, 'the standalone month view is gone');
+    assert.equal(await page.locator('#calendar-view-menu-list [data-calendar-view]').count(), 3);
+    assert.equal(await page.locator('#calendar-view-menu-label').innerText(), '日');
+    assert.equal(await page.locator('#day-calendar').isVisible(), true);
     assert.equal(await page.locator('#agenda .event-card').filter({ hasText: '计划任务' }).count(), 1);
     assert.equal(await page.locator('#agenda > .event-card').first().locator('.all-day-text').innerText(), '全天');
-    assert.ok(await page.locator(`.calendar-day[data-date="${today}"] .day-slot.has-event`).count() >= 2);
-    assert.ok((await page.locator(`.calendar-day[data-date="${today}"]`).getAttribute('aria-label')).includes('工作日'));
-    const selectedBefore = await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date');
-    await swipeCalendarPeriod(page, 1);
-    assert.equal(await page.locator('.calendar-day:not(.outside)[aria-pressed="true"]').count(), 0, 'browsing month does not select a new current-month date');
-    assert.ok((await page.locator('.calendar-day[aria-pressed="true"]').evaluateAll(nodes => nodes.map(node => node.dataset.date))).every(date => date === selectedBefore), 'an adjacent-month filler can retain the original selection');
-    await swipeCalendarPeriod(page, -1);
-    assert.equal(await page.locator('.calendar-day[aria-pressed="true"]').getAttribute('data-date'), selectedBefore);
-    const monthBeforeCancel = await page.locator('#month-title').innerText();
-    const touch = { pointerId: 101, pointerType: 'touch', isPrimary: true, button: 0, buttons: 1 };
-    await page.locator('#month-view').dispatchEvent('pointerdown', { ...touch, clientX: 250, clientY: 300 });
-    await page.locator('#month-view').dispatchEvent('pointermove', { ...touch, clientX: 150, clientY: 300 });
-    await page.locator('#month-view').dispatchEvent('pointercancel', { ...touch, clientX: 150, clientY: 300 });
-    await page.waitForTimeout(60);
-    assert.equal(await page.locator('#month-title').innerText(), monthBeforeCancel, 'a cancelled swipe must not change the month');
     await page.getByRole('button', { name: '编辑任务计划：计划任务' }).tap();
     assert.ok((await page.locator('#editor-title').innerText()).includes('编辑任务'));
     assert.equal(await page.locator('#record-title').inputValue(), '计划任务');
     await page.locator('#close-editor').tap();
     await page.locator('#editor').waitFor({ state: 'hidden' });
-    console.log('✓ 月历摘要、全天标记、时间槽与任务时间投影');
+    console.log('✓ 日视图冷启动、全天标记与任务时间投影');
 
     // Day, week and year views.
-    await selectCalendarView(page, 'day');
     assert.ok(await page.locator('#agenda .event-card').count() >= 3, 'narrow day view shows the agenda including timed task projection');
     assert.ok((await page.locator('#agenda').innerText()).includes('全天校庆'));
     assert.equal(await page.locator('#day-timeline-panel').isVisible(), false);
@@ -323,7 +321,11 @@ async function main() {
     await selectCalendarView(page, 'year');
     assert.equal(await page.locator('.year-month-card').count(), 12);
     assert.ok(await page.locator('.year-day.has-coverage').count() >= 1);
-    await selectCalendarView(page, 'month');
+    await page.locator('.year-month-card').first().locator('.year-month-heading').tap();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('#day-calendar').isVisible(), true, 'a year month card opens the day view, which carries the month calendar');
+    assert.equal(await page.locator('#calendar-view-menu-label').innerText(), '日');
+    await tapAppMenuItem(page, '#go-today');
     console.log('✓ 手机日日程、周概览/时间表、年视图与热力着色');
 
     // Task filters, groups, search, sort, recent completions.
@@ -343,16 +345,16 @@ async function main() {
     assert.equal(await page.locator('#recent-completed').isVisible(), false);
     assert.equal(await page.locator('#task-list .task-card').first().innerText().then(text => text.includes(recent)), true);
     await page.locator('[data-filter="all"]').tap();
-    await page.locator('#task-category-menu summary').tap();
+    await openTaskFilterSheet(page);
     await page.locator('#task-category-filters').getByRole('button', { name: /^学习，/ }).tap();
     assert.ok(await page.locator('#task-list .task-card').filter({ hasText: '逾期作业' }).count() === 1);
-    await page.locator('#task-category-menu summary').tap();
     await page.locator('#task-category-filters').getByRole('button', { name: /^全部分类/ }).tap();
     await page.locator('#task-search').fill('周报');
     assert.equal(await page.locator('#task-list .task-card').count(), 1);
     await page.locator('#task-search').fill('');
-    await page.locator('#task-sort').selectOption('newest');
-    assert.equal(await page.locator('#task-sort').inputValue(), 'newest');
+    await page.locator('#task-sort-filters').getByRole('button', { name: '最近添加' }).tap();
+    assert.equal(await page.locator('#task-sort-filters button[aria-pressed="true"]').innerText(), '最近添加');
+    await closeTaskFilterSheet(page);
     const firstGroupHeading = page.locator('.task-group-heading').first();
     await firstGroupHeading.tap();
     assert.equal(await firstGroupHeading.getAttribute('aria-expanded'), 'false');
@@ -382,7 +384,7 @@ async function main() {
     const beforeEvents = (await readSnapshot(page)).events.events.length;
     await page.locator('#day-more-button').tap();
     await page.locator('#copy-day').tap();
-    await page.locator(`.calendar-day[data-date="${tomorrow}"]`).tap();
+    await tapDayCell(page, tomorrow);
     await page.locator('#day-more-button').tap();
     await page.locator('#paste-day').tap();
     await page.waitForFunction(() => document.querySelectorAll('#agenda .event-card').length === 5);
@@ -390,7 +392,7 @@ async function main() {
     await page.locator('#undo').tap();
     await page.waitForFunction(() => document.querySelectorAll('#agenda .event-card').length === 1);
     assert.equal((await readSnapshot(page)).events.events.length, beforeEvents);
-    await page.locator(`.calendar-day[data-date="${today}"]`).tap();
+    await tapDayCell(page, today);
     console.log('✓ 日程字段复制粘贴、深/浅盘顶部字段、整天复制粘贴与撤销');
 
     // Lunar picker and custom event color; default category follows when untouched.
@@ -450,7 +452,11 @@ async function main() {
     await page.locator('#plan-day-list .task-card').filter({ hasText: '待安排任务' }).waitFor();
     snapshot = await readSnapshot(page);
     assert.equal(snapshot.tasks.tasks.find(task => task.title === '待安排任务').plannedDate, today);
-    await page.locator('#plan-day-list .task-card').filter({ hasText: '待安排任务' }).locator('[data-plan-action="unplan"]').tap();
+    await page.locator('#plan-day-list .task-card').filter({ hasText: '待安排任务' }).locator('.record-body').tap();
+    await page.locator('#editor').waitFor({ state: 'visible' });
+    await page.locator('#task-planned').fill('');
+    await page.locator('#save-record').tap();
+    await page.locator('#editor').waitFor({ state: 'hidden' });
     await page.locator('#plan-pool-list .task-card').filter({ hasText: '待安排任务' }).waitFor();
     await page.locator('#plan-pool-list .task-card').filter({ hasText: '待安排任务' }).locator('.task-check').tap();
     await page.waitForTimeout(250);
@@ -458,23 +464,27 @@ async function main() {
     const completedPool = snapshot.tasks.tasks.find(task => task.title === '待安排任务');
     assert.equal(completedPool.completed, true);
     assert.equal(completedPool.plannedDate, today);
-    await page.locator('[data-plan-view="week"]').tap();
+    await selectPlanView(page, 'week');
     assert.equal(await page.locator('.plan-week-day').count(), 7);
-    await page.locator('[data-plan-view="month"]').tap();
+    await selectPlanView(page, 'month');
     assert.equal(await page.locator('.plan-month-day').count() >= 28, true);
     await tapAppMenuItem(page, '#go-today');
     assert.equal(await page.locator('.bottom-nav [aria-current="page"]').getAttribute('data-page'), 'plan', 'global today keeps the plan page');
     console.log('✓ 计划日/周/月视图、待安排池、安排/移回/完成后落到所选日期');
 
     // Special days day summary, manager, lunar formatting, color and undo.
+    // The day summary list lives in the wide day layout; the narrow one keeps
+    // the same manager behind “更多”.
+    await page.setViewportSize({ width: 1024, height: 900 });
     await page.locator('[data-page="calendar"]').tap();
+    await selectCalendarView(page, 'day');
     await page.locator('#toggle-day-countdowns').tap();
     await page.locator('#day-countdowns').waitFor({ state: 'visible' });
     assert.ok((await page.locator('#day-countdowns').innerText()).includes('项目截止'));
     const summaryToday = page.locator('#day-countdowns .countdown-item').filter({ hasText: '项目截止' });
     assert.equal(await summaryToday.evaluate(node => node.style.getPropertyValue('--item-color')), '#c75b55');
-    // The narrow day view keeps the same unique manager node under “更多”.
-    await selectCalendarView(page, 'day');
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.waitForTimeout(200);
     await page.locator('#day-more-button').tap();
     assert.equal(await page.locator('#manage-countdowns').evaluate(node => node.parentElement.id), 'day-more-menu');
     await page.locator('#manage-countdowns').tap();
@@ -516,8 +526,7 @@ async function main() {
     snapshot = await readSnapshot(page);
     assert.equal(snapshot.countdowns.items.length, 4);
     assert.ok(snapshot.countdowns.items.some(item => item.title === '纪念日'));
-    await tapAppMenuItem(page, '#calendar-view-menu');
-    await page.locator('#calendar-view-menu-list [data-calendar-view="month"]').tap();
+    await selectCalendarView(page, 'day');
     console.log('✓ 特殊日摘要、更多管理入口、农历真实日期、颜色、删除撤销与颜色语义保留');
 
     // Appearance backgrounds for every preset, light/dark, custom and restore.
@@ -567,8 +576,10 @@ async function main() {
     assert.equal(restored.canvas, dark['石墨灰'].canvas);
     assert.equal(restored.mode, 'dark');
     await page.locator('[data-page="tasks"]').tap();
+    await openTaskFilterSheet(page);
     const searchPlaceholder = await elementContrast(page, '#task-search', '::placeholder');
     assert.ok(searchPlaceholder.ratio >= 4.5, `dark search placeholder contrast ${searchPlaceholder.ratio}`);
+    await closeTaskFilterSheet(page);
     await tapAppMenuItem(page, '[data-page="settings"]');
     await page.locator('#color-mode button[value="system"]').tap();
     await page.locator('#theme-palette').getByRole('button', { name: '浅绿', exact: true }).tap();
@@ -598,7 +609,7 @@ async function main() {
     await page.locator('#theme-palette').getByRole('button', { name: '浅绿', exact: true }).tap();
     await page.locator('[data-page="calendar"]').tap();
     await tapAppMenuItem(page, '#go-today');
-    await selectCalendarView(page, 'month');
+    await selectCalendarView(page, 'day');
     await page.screenshot({ path: path.join(out, 'android-parity-calendar.png'), fullPage: true });
     await selectCalendarView(page, 'week');
     await page.waitForTimeout(180);
@@ -612,7 +623,8 @@ async function main() {
     const backupHelp = page.locator('.settings-disclosure > summary').filter({ hasText: '备份说明' });
     if (!await backupHelp.evaluate(node => node.closest('details').open)) await backupHelp.tap();
     const settingsText = await page.locator('#settings-page').innerText();
-    assert.ok(settingsText.includes('Android 0.2.0'), 'settings must show the build version');
+    const versionName = (await fs.readFile(path.join(__dirname, '..', 'android', 'version.properties'), 'utf8')).match(/^\s*versionName=(.+?)\s*$/m)[1];
+    assert.ok(settingsText.includes(`Android ${versionName}`), 'settings must show the build version');
     assert.equal(settingsText.includes('__ANDROID_VERSION__'), false);
     assert.ok(settingsText.includes('Windows 版目前只提供导出入口'), 'backup copy must state Windows only exports');
     // Dark editor placeholder/concrete element contrast and a review screenshot.
@@ -628,7 +640,7 @@ async function main() {
     await page.screenshot({ path: path.join(out, 'android-parity-dark-editor.png') });
     await page.locator('#close-editor').tap();
     await page.locator('#editor').waitFor({ state: 'hidden' });
-    for (const selector of ['.calendar-day.outside .day-label', '.event-card.is-ended .record-title']) {
+    for (const selector of ['#day-calendar .day-cell-lunar', '.event-card.is-ended .record-title']) {
       const result = await elementContrast(page, selector);
       assert.ok(result.ratio >= 4.5, `dark state ${selector} contrast ${result.ratio}`);
     }
@@ -637,7 +649,7 @@ async function main() {
     assert.ok(completedContrast.ratio >= 4.5, `dark completed task contrast ${completedContrast.ratio}`);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
-    console.log('Android UI parity passed: theme surfaces, month/day/week/year/plan views, task rules, editing, categories, lunar dates, clipboard, countdowns and responsive layouts.');
+    console.log('Android UI parity passed: theme surfaces, day/week/year/plan views, task rules, editing, categories, lunar dates, clipboard, countdowns and responsive layouts.');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
