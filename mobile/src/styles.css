@@ -28,12 +28,14 @@ small { font-size: 11px; font-weight: var(--weight-normal); color: var(--muted);
 /* App shell */
 .app {
   min-height: 100dvh;
-  padding: var(--safe-top) var(--safe-right) calc(74px + var(--safe-bottom)) var(--safe-left);
+  padding: 0 var(--safe-right) calc(74px + var(--safe-bottom)) var(--safe-left);
 }
 .app-header {
-  position: sticky; top: var(--safe-top); z-index: 40; background: var(--canvas);
+  /* The header owns the top inset so sticky `top: 0` never stacks a second
+     safe-top on top of .app padding inside overflow-hidden compact shells. */
+  position: sticky; top: 0; z-index: 40; background: var(--canvas);
   min-height: 58px;
-  padding: 0 16px;
+  padding: calc(var(--header-pad-y, 0px) + var(--safe-top)) 16px var(--header-pad-y, 0px);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -209,16 +211,20 @@ main { padding: 0 16px 24px; min-width: 0; }
   position: relative; flex: none; min-width: 28px; min-height: 28px; width: 28px; height: 28px; padding: 0;
   display: inline-grid; place-items: center; border-radius: 50%; color: var(--primary);
 }
-/* Visual size drops to 28px but the tap target stays 44px. Zones grow inward
-   only, so scroll containers hosting rows (plan day list, day agenda, week
-   tray) never gain horizontal overflow from them. */
-.task-check::after, .task-star::after, .task-action::after {
+/* Visual size drops to 28px but the tap target stays 44px. Two zones per
+   control, unioned: `::before` is the guaranteed inward 36px, `::after`
+   reaches 16px further into the list gutter where one exists. Lists that clip
+   at their padding edge (plan day list, week tray) keep the inward zone, so
+   the outward half can never make a target smaller than it was. */
+.task-check::before, .task-star::before, .task-check::after, .task-star::after, .task-action::after {
   content: ""; position: absolute; top: 50%; height: 44px; transform: translateY(-50%);
 }
-.task-check::after { left: 0; width: 36px; }
-.task-star::after { right: 0; width: 36px; }
+.task-check::before { left: 0; width: 36px; }
+.task-star::before { right: 0; width: 36px; }
+.task-check::after { left: -16px; width: 44px; }
+.task-star::after { right: -16px; width: 44px; }
 .task-action::after { left: 50%; width: 44px; transform: translate(-50%, -50%); }
-.tray-row .task-check::after { height: 40px; }
+.tray-row .task-check::before, .tray-row .task-check::after { left: 0; right: auto; width: 44px; height: 44px; }
 .task-check svg, .task-star svg, .task-action svg { width: 18px; height: 18px; }
 .task-star { color: var(--muted); }
 .task-star[aria-pressed="true"] { color: var(--important); }
@@ -252,7 +258,7 @@ main { padding: 0 16px 24px; min-width: 0; }
   border-radius: 50%; background: var(--primary);
 }
 .task-group-body, #plan-day-list, #plan-pool-list, #day-tasks { display: grid; gap: 2px; }
-.task-card .record-body { min-height: 44px; display: flex; flex-direction: column; justify-content: center; cursor: pointer; border-radius: 12px; }
+.task-card .record-body { position: relative; min-height: 44px; display: flex; flex-direction: column; justify-content: center; cursor: pointer; border-radius: 12px; }
 .task-card .record-body:active { background: var(--surface-subtle); }
 .task-card .record-title { font-size: var(--ui-record-title); line-height: 1.5; }
 .task-card .record-meta {
@@ -265,6 +271,9 @@ main { padding: 0 16px 24px; min-width: 0; }
 .task-card { min-height: 44px; padding: 2px 0; gap: 6px; }
 .task-card.has-meta { min-height: 52px; }
 .task-card .record-body { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 40px; padding: 0 4px; }
+/* The dense row stays 44px tall overall: the card's 2px vertical padding is
+   claimed by the body's tap zone so the whole row reads as one 44px target. */
+.task-card .record-body::after { content: ""; position: absolute; left: 0; right: 0; top: -2px; bottom: -2px; }
 .task-card .record-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-card .record-meta { flex-basis: 100%; }
 #task-list .task-card:not(.completed) .record-meta { display: none; }
@@ -310,17 +319,24 @@ main { padding: 0 16px 24px; min-width: 0; }
   min-height: 44px; margin: 0 0 8px; padding: 3px; overflow-x: auto; scrollbar-width: none;
   border-radius: var(--ui-control-radius); background: var(--surface-subtle);
 }
-#task-filters > button { flex: none; min-height: 40px; border-radius: 10px; color: var(--muted); font-size: 13px; }
+/* Filter chips stay visually light (40/36px) but reach the 44px tap minimum
+   through their own padding budget, so neither the pill container nor the
+   sheet rows change height. */
+#task-filters > button { position: relative; flex: none; min-height: 40px; border-radius: 10px; color: var(--muted); font-size: 13px; }
+#task-filters > button::after { content: ""; position: absolute; left: 0; right: 0; top: -2px; bottom: -2px; }
 #task-filters > button[aria-pressed="true"] { background: var(--surface); color: var(--primary); font-weight: var(--weight-strong); }
 #task-filters .filter-count { font-size: 11px; color: var(--muted); }
 .sheet-filter-group { margin: 0 0 12px; }
 .sheet-filter-label { display: block; margin: 0 0 5px 2px; font-size: 12px; color: var(--muted); }
 .sheet-filter-group .chip-row {
-  margin: 0; padding: 2px 1px 4px;
+  /* 4px of vertical padding is exactly what the chips' tap zone needs to
+     reach 44px while the pills themselves stay 36px. */
+  margin: 0; padding: 4px 1px;
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
 }
-.sheet-filter-group .chip-row > button { min-height: 36px; padding: 0 10px; border-radius: 9px; background: var(--surface-subtle); }
+.sheet-filter-group .chip-row > button { position: relative; min-height: 36px; padding: 0 10px; border-radius: 9px; background: var(--surface-subtle); }
+.sheet-filter-group .chip-row > button::after { content: ""; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
 .sheet-filter-group .chip-row > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); font-weight: var(--weight-medium); }
 .sheet-filter-group .chip-row > button:disabled { opacity: .45; }
 #task-summary { margin-bottom: 10px; }
@@ -495,6 +511,15 @@ input[type="checkbox"] { width: 21px; height: 21px; min-height: 21px; flex: none
 .week-event-meta { flex: none; font-size: 11px; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .week-event.is-group .week-event-name, .week-event.is-group .week-event-meta { line-height: 13px; }
 .week-event.is-group .week-event-meta { color: var(--text); }
+/* Week blocks are shorter than a fingertip, so touch-down must confirm the aim
+   immediately. `filter` is deliberately outside the transition list above:
+   the highlight has to land on pointerdown, not after an ease. `.is-pressed`
+   is set by installHitArbitration, which also resolves taps in the empty
+   minutes around a block — pseudo-element growth cannot help here because
+   `overflow: hidden` clips it and neighbouring blocks are contiguous. */
+.week-event:active, .week-event.is-pressed,
+.week-allday-event:active, .week-allday-event.is-pressed,
+.timeline-event:active, .timeline-event.is-pressed { filter: brightness(.9); z-index: 3; }
 #calendar-page.week-mode #day-panel,
 #calendar-page.year-mode #day-panel { display: none; }
 .week-entry-details { min-width: 0; padding: 0 16px 12px; border-top: 1px solid var(--line); background: var(--canvas); }
@@ -638,6 +663,12 @@ input[type="checkbox"] { width: 21px; height: 21px; min-height: 21px; flex: none
   }
   #year-view .year-month-card { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 2px; min-height: 0; padding: 4px 2px; }
   #year-view .year-month-heading { min-height: 22px; font-size: 12px; }
+  /* The one-screen heading is only 22px tall, but it sits on 4px of card
+     padding + a 6px grid gap above and a 14px non-interactive weekday row
+     below. Claiming all three reaches 48px of tap zone without stealing a
+     single pixel from the day cells. */
+  #year-view .year-month-heading { position: relative; }
+  #year-view .year-month-heading::after { content: ""; position: absolute; left: 0; right: 0; top: -10px; bottom: -16px; }
   #year-view .year-month-heading > span:first-child { font-size: 12px; }
   #year-view .year-weekdays span { padding: 0; font-size: 9px; line-height: 14px; }
   #year-view .year-grid { grid-template-rows: repeat(6, minmax(0, 1fr)); gap: 1px; min-height: 0; }
@@ -1078,12 +1109,12 @@ body.day-view-compact #content { padding-bottom: 0; }
 @keyframes view-fade { from { opacity: 0; } to { opacity: 1; } }
 
 @media (max-width: 839.98px) {
-  body.unified-mobile-header .app-header { min-height: 64px; padding: 8px 16px; gap: 8px; }
+  body.unified-mobile-header .app-header { min-height: 64px; --header-pad-y: 8px; gap: 8px; }
   body.unified-mobile-header .app-header > .brand,
   body.unified-mobile-header .page > .section-heading { display: none; }
   .plan-controls .icon-button { min-width: 44px; min-height: 44px; width: 44px; }
   .plan-toolbar.wide-only { display: none; }
-  body.day-view-compact .app-header { min-height: 64px; padding: 8px 16px; gap: 8px; }
+  body.day-view-compact .app-header { min-height: 64px; --header-pad-y: 8px; gap: 8px; }
   body.day-view-compact .app-header .brand { display: none; }
   body.day-view-compact #content { padding-left: 16px; padding-right: 16px; }
 }
@@ -1134,7 +1165,7 @@ body.day-view-compact #content { padding-bottom: 0; }
 }
 
 @media (max-height: 520px) and (orientation: landscape) {
-  body.day-view-compact .app-header { min-height: 48px; padding-block: 0; }
+  body.day-view-compact .app-header { min-height: 48px; --header-pad-y: 0px; }
   #calendar-page.mobile-day-layout .day-cal-weekdays { height: 16px; line-height: 16px; }
   #calendar-page.mobile-day-layout .day-calendar { padding-top: 2px; row-gap: 1px; }
   #calendar-page.mobile-day-layout .day-more-button { min-height: 40px; height: 40px; width: 40px; min-width: 40px; }
@@ -1180,7 +1211,7 @@ body.day-view-compact #content { padding-bottom: 0; }
   html.week-view-compact, body.week-view-compact { height: 100%; overflow: hidden; }
   body.week-view-compact .app { height: 100dvh; min-height: 0; padding-bottom: 0; display: flex; flex-direction: column; overflow: hidden; }
   body.week-view-compact .app-header {
-    flex: none; min-height: 64px; padding: 8px 16px; gap: 8px;
+    flex: none; min-height: 64px; --header-pad-y: 8px; gap: 8px;
   }
   body.week-view-compact #page-header-title { font-size: 24px; line-height: 1.3; font-weight: var(--weight-medium); }
   body.week-view-compact .page-header-action { align-items: center; gap: 6px; }

@@ -1271,6 +1271,88 @@ function appendWeekEvents(column, entries, hourHeight, dayWidth) {
   }
 }
 
+/* Timeline blocks are placed by duration, so a 30-minute entry is only ~24px
+   tall — under half a fingertip — and the empty minutes around it swallow taps
+   entirely. Growing the blocks would overlap their neighbours and break the
+   linear time axis, so instead a touch resolves to the nearest block within
+   HIT_SLOP, previews it with `.is-pressed`, and commits only on release.
+   Sliding off abandons the gesture, which turns a mis-aim into a re-tap
+   instead of opening the wrong entry. */
+const HIT_SLOP = 26;
+const HIT_CANCEL = 16;
+let hitPress = null;
+let hitSuppressUntil = 0;
+
+function nearestHitBlock(container, selector, x, y) {
+  let best = null;
+  let bestDistance = HIT_SLOP;
+  for (const node of container.querySelectorAll(selector)) {
+    const rect = node.getBoundingClientRect();
+    if (!rect.height) continue;
+    const dx = Math.max(rect.left - x, 0, x - rect.right);
+    const dy = Math.max(rect.top - y, 0, y - rect.bottom);
+    const distance = Math.hypot(dx, dy);
+    if (distance < bestDistance) { bestDistance = distance; best = node; }
+  }
+  return best;
+}
+
+function releaseHitPress() {
+  hitPress?.node.classList.remove('is-pressed');
+  hitPress = null;
+}
+
+function hitPointerMove(event) {
+  if (!hitPress) return;
+  if (Math.hypot(event.clientX - hitPress.x, event.clientY - hitPress.y) > HIT_CANCEL) { releaseHitPress(); return; }
+  const node = nearestHitBlock(hitPress.container, hitPress.selector, event.clientX, event.clientY);
+  if (node === hitPress.node) return;
+  hitPress.node.classList.remove('is-pressed');
+  hitPress.node = node;
+  node?.classList.add('is-pressed');
+}
+
+function hitPointerUp(event) {
+  const press = hitPress;
+  if (!press) return;
+  releaseHitPress();
+  if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > HIT_CANCEL) return;
+  const node = (press.node && nearestHitBlock(press.container, press.selector, event.clientX, event.clientY)) || press.node;
+  if (!node) return;
+  // Fire first, then arm the guard: the synthetic click must get through, the
+  // native click the browser emits for the same touch must not fire twice.
+  node.click();
+  hitSuppressUntil = performance.now() + 400;
+}
+
+function installHitArbitration(container, selector, scope) {
+  if (!container) return;
+  container.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'touch' || !event.isPrimary || event.button !== 0) return;
+    if (!event.target.closest(scope)) return;
+    const node = nearestHitBlock(container, selector, event.clientX, event.clientY);
+    if (!node) return;
+    releaseHitPress();
+    hitPress = { container, selector, node, x: event.clientX, y: event.clientY };
+    node.classList.add('is-pressed');
+  });
+  container.addEventListener('click', event => {
+    if (performance.now() >= hitSuppressUntil) return;
+    hitSuppressUntil = 0;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
+
+function installHitArbitrationAll() {
+  installHitArbitration($('week-timeline'), '.week-event', '.week-col');
+  installHitArbitration($('week-timeline-head'), '.week-allday-event', '.week-allday-cell');
+  for (const id of ['day-timeline', 'plan-timeline']) installHitArbitration($(id), '.timeline-event', '.timeline-column');
+  window.addEventListener('pointermove', hitPointerMove);
+  window.addEventListener('pointerup', hitPointerUp);
+  window.addEventListener('pointercancel', releaseHitPress);
+}
+
 function eventCard(entry) {
   const taskEntry = entry.entryType === 'task';
   const ended = calendarEntryRules.isEndedToday(entry, todayStr, now);
@@ -3702,6 +3784,7 @@ function initializeControls() {
     if (validDate(event.target.value)) selectYearDate(event.target.value);
   });
   $('week-timeline-scroll').addEventListener('scroll', saveWeekScroll, { passive: true });
+  installHitArbitrationAll();
   $('week-entry-close').addEventListener('click', closeWeekEntryDetails);
   $('week-tray-add').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
   $('week-tray-empty-add').addEventListener('click', () => openEditor('tasks', null, { plannedDate: state.selectedDate }));
